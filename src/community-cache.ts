@@ -87,6 +87,7 @@ export function resolveProviderSlug(upstreamId: string | undefined, routePrefix:
     return src;
   }
   const cleanPrefix = routePrefix.toLowerCase();
+  if (cleanPrefix === '/p/qobuz') return 'qobuz';
   if (cleanPrefix === '/p/arcod' || cleanPrefix === '/p/instable' || cleanPrefix === '/f') return 'arcod';
   if (cleanPrefix === '/p/monochrome' || cleanPrefix === '/c') return 'monochrome';
   if (cleanPrefix === '/a') return 'qobuzdl';
@@ -94,6 +95,32 @@ export function resolveProviderSlug(upstreamId: string | undefined, routePrefix:
   if (cleanPrefix === '/d') return 'deezer';
   if (cleanPrefix === '/e') return 'eljohnzc';
   return 'racing';
+}
+
+/**
+ * Checks whether a cached signed upstream media URL carries a short-lived expiry
+ * timestamp (`etsp` on Qobuz Akamai URLs or `exp` on tokenized CDNs) that has elapsed
+ * or is within 30 seconds of expiring.
+ */
+export function isUpstreamUrlExpired(urlStr?: string): boolean {
+  if (!urlStr) return true;
+  try {
+    const url = new URL(urlStr);
+    const etsp = url.searchParams.get('etsp');
+    if (etsp && /^\d+$/.test(etsp)) {
+      const expSec = Number(etsp);
+      if (expSec > 1_000_000_000 && Date.now() / 1000 > expSec - 30) return true;
+    }
+    const token = url.searchParams.get('__token__');
+    const expMatch = token?.match(/exp=(\d+)/);
+    if (expMatch) {
+      const expSec = Number(expMatch[1]);
+      if (expSec > 1_000_000_000 && Date.now() / 1000 > expSec - 30) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 export function buildCanonicalKey(upstreamId: string | undefined, routePrefix: string, quality: Quality | string): string {

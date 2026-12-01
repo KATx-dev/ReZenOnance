@@ -210,7 +210,7 @@ function initialState(): PlayerState {
       repeat: saved.repeat ?? base.repeat,
       shuffle: Boolean(saved.shuffle),
       providerRoute:
-        saved.providerRoute === '/p/arcod' || saved.providerRoute === '/p/monochrome'
+        saved.providerRoute === '/p/qobuz' || saved.providerRoute === '/p/arcod' || saved.providerRoute === '/p/monochrome'
           ? saved.providerRoute
           : '',
       quality:

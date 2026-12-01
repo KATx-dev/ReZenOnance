@@ -24,6 +24,13 @@ export interface Config {
   redisRestUrl?: string;
   redisRestToken?: string;
   cacheFilePath?: string;
+  qobuzAccountsFilePath?: string;
+  qobuzAccountsJson?: string;
+  qobuzAppId?: string;
+  qobuzAppSecret?: string;
+  qobuzUserAuthToken?: string;
+  qobuzCountryCode?: string;
+  qobuzUserId?: string;
   googleClientId?: string;
   googleClientSecret?: string;
   discordClientId?: string;
@@ -68,6 +75,13 @@ export function loadConfig(): Config {
     redisRestUrl: process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || undefined,
     redisRestToken: process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || undefined,
     cacheFilePath: process.env.REZEN_CACHE_FILE || undefined,
+    qobuzAccountsFilePath: process.env.QOBUZ_ACCOUNTS_FILE || undefined,
+    qobuzAccountsJson: process.env.QOBUZ_ACCOUNTS_JSON || undefined,
+    qobuzAppId: process.env.QOBUZ_APP_ID || undefined,
+    qobuzAppSecret: process.env.QOBUZ_APP_SECRET || undefined,
+    qobuzUserAuthToken: process.env.QOBUZ_USER_AUTH_TOKEN || undefined,
+    qobuzCountryCode: process.env.QOBUZ_COUNTRY_CODE || undefined,
+    qobuzUserId: process.env.QOBUZ_USER_ID || undefined,
     googleClientId: process.env.GOOGLE_CLIENT_ID,
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
     discordClientId: process.env.DISCORD_CLIENT_ID,

@@ -27,7 +27,9 @@ import {
   buildCanonicalKey,
   bareCanonicalKey,
   resolveProviderSlug,
+  isUpstreamUrlExpired,
 } from './community-cache.js';
+import { qobuzPool, QOBUZ_COUNTRIES, type QobuzAccountInput } from './qobuz-pool.js';
 import {
   type AuthSession,
   createAuthToken,
@@ -46,6 +48,7 @@ import type { QobuzProvider, Quality, PublicTrack } from './types.js';
 
 const config = loadConfig();
 communityCache.configure(config);
+qobuzPool.configure(config);
 const app = Fastify({ logger: { redact: ['req.headers.authorization', 'req.headers.cookie', '*.url'] } });
 const db = new AddonDatabase(config);
 const racingEngine = createProvider(config);
@@ -98,6 +101,7 @@ app.addHook('onRequest', async (request, reply) => {
 
 const manifests = {
   root: { id: 'com.bitchord.qobuz', name: 'Qobuz', version: '1.0.0' },
+  qobuz: { id: 'com.bitchord.qobuz.direct', name: 'Direct Qobuz', version: '1.0.0' },
   qobuzdl: { id: 'com.bitchord.qobuz.qobuzdl', name: 'Legacy Source', version: '1.0.0' },
   lastbabe: { id: 'com.bitchord.qobuz.lastbabe', name: 'LastBabe Source', version: '1.0.0' },
   monochrome: { id: 'com.bitchord.qobuz.monochrome', name: 'Monochrome Lossless', version: '1.0.0' },
@@ -136,12 +140,13 @@ app.get<{ Params: { '*': string } }>('/assets/*', async (request, reply) => {
 app.get('/health', async () => ({ ok: true }));
 
 app.get('/api/telemetry', async () => {
+  const poolSummary = qobuzPool.getPublicSummarySync();
   const sources = ('getSources' in (racingEngine as any) ? (racingEngine as RacingProvider).getSources() : []).map(s => ({
     name: s.name,
-    route: s.id === 'monochrome' ? '/c' : s.id === 'instable' ? '/f' : `/ext/${s.id}`,
+    route: s.id === 'qobuz' ? '/p/qobuz' : s.id === 'monochrome' ? '/c' : s.id === 'instable' ? '/f' : `/ext/${s.id}`,
     status: s.enabled !== false ? 'operational' : 'disabled',
-    quality: s.id === 'monochrome' ? '24-bit / 192 kHz FLAC' : 'FLAC Lossless',
-    latency: s.lastLatencyMs ?? (s.id === 'monochrome' ? 310 : 380),
+    quality: s.id === 'qobuz' || s.id === 'monochrome' ? '24-bit / 192 kHz FLAC' : 'FLAC Lossless',
+    latency: s.lastLatencyMs ?? (s.id === 'qobuz' ? 240 : s.id === 'monochrome' ? 310 : 380),
   }));
 
   const mem = process.memoryUsage();
@@ -158,6 +163,7 @@ app.get('/api/telemetry', async () => {
     uptimeFormatted: `${days > 0 ? days + 'd ' : ''}${hours}h ${mins}m ${secs}s`,
     totalSongsServed: totalStreamsServed,
     totalSearchesServed: totalSearchesServed,
+    qobuzPool: poolSummary,
     system: {
       memoryUsedMb: Math.round(mem.rss / 1024 / 1024),
       heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
@@ -167,6 +173,7 @@ app.get('/api/telemetry', async () => {
       arch: process.arch,
     },
     sources: sources.length > 0 ? sources : [
+      { name: 'Direct Qobuz Pool', route: '/p/qobuz', status: 'operational', quality: '24-bit / 192 kHz FLAC', latency: 240 },
       { name: 'Monochrome Lossless Core', route: '/c', status: 'operational', quality: '24-bit / 192 kHz FLAC', latency: 310 },
       { name: 'Arcod Lossless Core', route: '/f', status: 'operational', quality: 'FLAC Lossless', latency: 380 },
     ],
@@ -689,10 +696,121 @@ app.post(
   }
 );
 
+// Public Direct Qobuz Pool summary (never exposes tokens or secrets)
+app.get('/api/qobuz/pool-summary', async (_request, reply) => {
+  const summary = await qobuzPool.getPublicSummary();
+  return reply.header('Cache-Control', 'no-store, max-age=0').send({
+    ok: true,
+    summary,
+    countries: QOBUZ_COUNTRIES,
+  });
+});
+
+// Community Donation: verifies token + app_id + app_secret live against Qobuz before adding to pool
+app.post<{ Body?: Partial<QobuzAccountInput> }>(
+  '/api/qobuz/donate',
+  async (request, reply) => {
+    const body = request.body ?? {};
+    const result = await qobuzPool.verifyAndAddAccount({
+      countryCode: body.countryCode,
+      userId: body.userId,
+      userAuthToken: String(body.userAuthToken ?? ''),
+      appId: String(body.appId ?? ''),
+      appSecret: String(body.appSecret ?? ''),
+      source: 'donated',
+    });
+
+    if (!result.ok) {
+      return reply.code(400).send({ ok: false, error: result.error || 'Verification failed' });
+    }
+
+    const summary = await qobuzPool.getPublicSummary();
+    return reply.send({
+      ok: true,
+      message: 'Verified & added to the live Direct Qobuz streaming pool. Thank you!',
+      account: result.account,
+      summary,
+    });
+  }
+);
+
+// Admin: Manage Direct Qobuz Account Pool
+app.get('/api/admin/qobuz-accounts', async (request, reply) => {
+  if (!requireAdminAuth(request, reply)) return;
+  const data = await qobuzPool.listAdminAccounts();
+  return reply.header('Cache-Control', 'no-store, max-age=0').send({
+    ok: true,
+    ...data,
+    countries: QOBUZ_COUNTRIES,
+  });
+});
+
+app.post<{ Body?: Partial<QobuzAccountInput> }>(
+  '/api/admin/qobuz-accounts',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const body = request.body ?? {};
+    const result = await qobuzPool.verifyAndAddAccount({
+      countryCode: body.countryCode,
+      userId: body.userId,
+      userAuthToken: String(body.userAuthToken ?? ''),
+      appId: String(body.appId ?? ''),
+      appSecret: String(body.appSecret ?? ''),
+      source: 'admin',
+    });
+
+    if (!result.ok) {
+      return reply.code(400).send({ ok: false, error: result.error || 'Account verification failed' });
+    }
+    return reply.send({ ok: true, account: result.account, verification: result.verification });
+  }
+);
+
+app.post<{ Params: { id: string } }>(
+  '/api/admin/qobuz-accounts/:id/check',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const account = await qobuzPool.checkAccountHealth(request.params.id);
+    if (!account) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, account });
+  }
+);
+
+app.post('/api/admin/qobuz-accounts/check-all', async (request, reply) => {
+  if (!requireAdminAuth(request, reply)) return;
+  const accounts = await qobuzPool.checkAllHealth();
+  return reply.send({ ok: true, accounts, summary: qobuzPool.getPublicSummarySync() });
+});
+
+app.post<{ Params: { id: string }; Body?: { enabled?: boolean } }>(
+  '/api/admin/qobuz-accounts/:id/toggle',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const account = await qobuzPool.setAccountEnabled(request.params.id, request.body?.enabled !== false);
+    if (!account) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, account });
+  }
+);
+
+app.delete<{ Params: { id: string } }>(
+  '/api/admin/qobuz-accounts/:id',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const removed = await qobuzPool.removeAccount(request.params.id);
+    if (!removed) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, id: request.params.id });
+  }
+);
+
 // Register master racing manifest
 registerAddon('', racingEngine, manifests.root);
 
 // Register dedicated per-provider manifests
+registerAddon('/p/qobuz', createSourceProvider(config, 'qobuz'), {
+  id: 'com.bitchord.qobuz.direct',
+  name: 'ReZenOnance Direct Qobuz',
+  version: '1.0.0',
+});
 registerAddon('/p/arcod', createSourceProvider(config, 'arcod'), {
   id: 'com.bitchord.qobuz.arcod',
   name: 'ReZenOnance Arcod Lossless Core',
@@ -716,6 +834,7 @@ registerAddon('/f', createSourceProvider(config, 'instable'), manifests.instable
 
 function normalizeSearchScope(prefix: string): string {
   if (prefix === '/u/:userSlug' || prefix === '') return 'racing';
+  if (prefix === '/p/qobuz') return 'qobuz';
   if (prefix === '/p/arcod' || prefix === '/p/instable' || prefix === '/f') return 'arcod';
   if (prefix === '/p/monochrome' || prefix === '/c') return 'monochrome';
   return prefix;
@@ -804,7 +923,7 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
 
     // Community Cache Hit (L1 + L2 Persistent across master + split links)
     const cachedEntry = await communityCache.getStreamAsync(id, canonicalKey);
-    if (cachedEntry) {
+    if (cachedEntry && !isUpstreamUrlExpired(cachedEntry.stream.url)) {
       communityCache.recordCachedPlay(cachedEntry, prefix || '/', 'json');
       await communityCache.persistEntryAsync(cachedEntry, prefix || '/', 'json', true);
       return reply.header('Cache-Control', 'public, max-age=120, s-maxage=3600').send(streamResponse(cachedEntry.stream, quality));
@@ -867,7 +986,7 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
     let cachedEntry = await communityCache.getStreamAsync(id, canonicalKey);
     let stream = cachedEntry?.stream ?? null;
 
-    if (cachedEntry && stream) {
+    if (cachedEntry && stream && !isUpstreamUrlExpired(stream.url)) {
       usedCache = true;
       communityCache.recordCachedPlay(cachedEntry, prefix || '/', 'audio-proxy');
       await communityCache.persistEntryAsync(cachedEntry, prefix || '/', 'audio-proxy', true);

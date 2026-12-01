@@ -261,6 +261,7 @@ function LyricsTab() {
 
 const ROUTES: Array<{ route: ProviderRoute; label: string; sub: string }> = [
   { route: '', label: 'Master Engine', sub: 'Parallel race across all active lossless sources' },
+  { route: '/p/qobuz', label: 'Direct Qobuz', sub: 'Force /p/qobuz signed pool' },
   { route: '/p/arcod', label: 'Arcod Split', sub: 'Force /p/arcod hi-res mirror' },
   { route: '/p/monochrome', label: 'Monochrome Split', sub: 'Force /p/monochrome FLAC cluster' },
 ];

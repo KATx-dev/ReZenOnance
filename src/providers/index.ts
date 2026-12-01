@@ -8,8 +8,9 @@ import { RacingProvider, createRacingProvider } from './racing.js';
 import { MonochromeProvider } from './monochrome.js';
 import { RemoteAddonProvider } from './remote-addon.js';
 import { InstableProvider } from './instable.js';
+import { DirectQobuzProvider } from './direct-qobuz.js';
 
-export type IsolatedSource = 'qobuzdl' | 'lastbabe' | 'monochrome' | 'deezer' | 'eljohnzc' | 'instable' | 'arcod';
+export type IsolatedSource = 'qobuz' | 'qobuzdl' | 'lastbabe' | 'monochrome' | 'deezer' | 'eljohnzc' | 'instable' | 'arcod';
 
 export interface PublicProviderInfo {
   id: string;
@@ -22,6 +23,15 @@ export interface PublicProviderInfo {
 }
 
 export const KNOWN_PROVIDERS: PublicProviderInfo[] = [
+  {
+    id: 'qobuz',
+    slug: 'qobuz',
+    name: 'Direct Qobuz Pool',
+    format: 'FLAC 24-Bit',
+    quality: 'LOSSLESS (Up to 192 kHz)',
+    description: 'Direct signed Qobuz v0.2 account pool with auto health checks and country rotation.',
+    baseUrl: 'https://www.qobuz.com',
+  },
   {
     id: 'arcod',
     slug: 'arcod',
@@ -46,6 +56,7 @@ export function createProvider(config: Config): RacingProvider | QobuzProvider {
   if (config.provider === 'qobuzdl') return new QobuzDlProvider(config);
   if (config.provider === 'multi') {
     return new RacingProvider([
+      { id: 'qobuz', name: 'Direct Qobuz Pool', type: 'built-in', baseUrl: 'https://www.qobuz.com', provider: new DirectQobuzProvider(config), enabled: true },
       { id: 'arcod', name: 'Arcod Lossless Source', type: 'built-in', baseUrl: config.instableBaseUrl ?? 'https://arcod.xyz', provider: new InstableProvider(config), enabled: true },
       { id: 'monochrome', name: 'Monochrome Lossless Core', type: 'built-in', baseUrl: config.monochromeBaseUrl ?? 'https://tracks.monochrome.st', provider: new MonochromeProvider(config), enabled: true },
     ]);
@@ -55,6 +66,7 @@ export function createProvider(config: Config): RacingProvider | QobuzProvider {
 }
 
 export function createSourceProvider(config: Config, source: IsolatedSource): QobuzProvider {
+  if (source === 'qobuz') return new DirectQobuzProvider(config);
   if (source === 'qobuzdl') return new QobuzDlProvider({ ...config, apiBaseUrl: config.apiBaseUrl ?? 'https://qobuz-dll.foreyou.workers.dev' });
   if (source === 'monochrome') return new MonochromeProvider(config);
   if (source === 'deezer') return new RemoteAddonProvider(config);

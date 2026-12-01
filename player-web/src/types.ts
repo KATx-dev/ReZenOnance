@@ -77,6 +77,6 @@ export type ThemeId = 'aurora' | 'sunset' | 'noir' | 'mono';
 
 export type PanelTab = 'queue' | 'lyrics' | 'eq' | 'visuals';
 
-export type ProviderRoute = '' | '/p/arcod' | '/p/monochrome';
+export type ProviderRoute = '' | '/p/qobuz' | '/p/arcod' | '/p/monochrome';
 
 export type QualityTier = 'LOSSLESS' | 'HIGH' | 'LOW';

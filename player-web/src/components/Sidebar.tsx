@@ -99,11 +99,13 @@ export function Sidebar({ onCreatePlaylist }: SidebarProps) {
         <span className="sidebar__user">
           <span>ReZen Engine</span>
           <small>
-            {state.providerRoute === '/p/arcod'
-              ? 'Arcod split'
-              : state.providerRoute === '/p/monochrome'
-                ? 'Monochrome split'
-                : 'Master lossless'}
+            {state.providerRoute === '/p/qobuz'
+              ? 'Direct Qobuz'
+              : state.providerRoute === '/p/arcod'
+                ? 'Arcod split'
+                : state.providerRoute === '/p/monochrome'
+                  ? 'Monochrome split'
+                  : 'Master lossless'}
           </small>
         </span>
         <button

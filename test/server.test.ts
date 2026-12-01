@@ -21,8 +21,10 @@ test('GET / returns modern web portal', async () => {
   assert.match(res.payload, /copyMasterLink/);
   assert.match(res.payload, /Universal Link/);
   assert.match(res.payload, /\/player/);
+  assert.match(res.payload, /\/p\/qobuz\/manifest\.json/);
   assert.match(res.payload, /\/p\/arcod\/manifest\.json/);
   assert.match(res.payload, /\/p\/monochrome\/manifest\.json/);
+  assert.match(res.payload, /donate-qobuz-form/);
 });
 
 test('GET /player and /player/assets/* serve compiled Waveform player bundle', async () => {
@@ -367,8 +369,8 @@ test('Admin Console endpoints: auth, overview, provider toggling, and link revoc
   assert.equal(JSON.parse(freezeOffRes.payload).frozen, false);
 });
 
-test('Dedicated split links (/p/arcod, /p/monochrome) manifests & real-time 30-day canonical cache', async () => {
-  for (const prefix of ['/p/arcod', '/p/monochrome']) {
+test('Dedicated split links (/p/qobuz, /p/arcod, /p/monochrome) manifests & real-time 30-day canonical cache', async () => {
+  for (const prefix of ['/p/qobuz', '/p/arcod', '/p/monochrome']) {
     const mRes = await app.inject({ method: 'GET', url: `${prefix}/manifest.json` });
     assert.equal(mRes.statusCode, 200);
     const manifest = JSON.parse(mRes.payload);
@@ -459,6 +461,94 @@ test('Direct Auth endpoints: providers, guest session, and me', async () => {
   const claimData = JSON.parse(claimRes.payload);
   assert.equal(claimData.ok, true);
   assert.equal(claimData.email, guestData.user.email);
+});
+
+test('Direct Qobuz Pool & Donate APIs enforce validation, mask credentials, and support admin CRUD', async () => {
+  // 1. Public summary hides secrets and returns country list
+  const sumRes = await app.inject({ method: 'GET', url: '/api/qobuz/pool-summary' });
+  assert.equal(sumRes.statusCode, 200);
+  const sumData = JSON.parse(sumRes.payload);
+  assert.equal(sumData.ok, true);
+  assert.ok(Array.isArray(sumData.countries));
+  assert.ok(sumData.countries.some((c: any) => c.code === 'JP'));
+
+  // 2. Donate rejects invalid short token cleanly
+  const badDonate = await app.inject({
+    method: 'POST',
+    url: '/api/qobuz/donate',
+    payload: { countryCode: 'JP', userAuthToken: 'short', appId: '123', appSecret: 'sec' },
+  });
+  assert.equal(badDonate.statusCode, 400);
+  assert.equal(JSON.parse(badDonate.payload).ok, false);
+
+  // 3. Unauthenticated admin Qobuz pool access returns 401
+  const unauthQobuz = await app.inject({ method: 'GET', url: '/api/admin/qobuz-accounts' });
+  assert.equal(unauthQobuz.statusCode, 401);
+
+  // 4. Verify Admin HTML includes Qobuz Account Pool tab and Obsidian theme markers
+  const adminHtmlRes = await app.inject({ method: 'GET', url: '/admin' });
+  assert.equal(adminHtmlRes.statusCode, 200);
+  assert.match(adminHtmlRes.payload, /qobuz-add-form/);
+  assert.match(adminHtmlRes.payload, /Master Admin Access/);
+
+  // 5. Authenticate admin and test add/check/toggle/delete with mocked Qobuz fetch
+  const loginRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/login',
+    payload: { password: config.adminPassword },
+  });
+  assert.equal(loginRes.statusCode, 200);
+  const { token } = JSON.parse(loginRes.payload);
+
+  const { qobuzPool } = await import('../src/qobuz-pool.js');
+  qobuzPool.setFetchImpl(async (input) => {
+    const u = String(input);
+    if (u.includes('/user/login')) {
+      return new Response(JSON.stringify({ user: { id: 888777, country_code: 'JP', credential: { label: 'streaming-studio' } } }), { status: 200 });
+    }
+    if (u.includes('/track/search')) {
+      return new Response(JSON.stringify({ tracks: { items: [{ id: 1068442, streamable: true }] } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ url: 'https://streaming-qobuz-std.akamaized.net/ok.flac?etsp=1899999999', mime_type: 'audio/flac' }), { status: 200 });
+  });
+
+  try {
+    const addRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/qobuz-accounts',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        countryCode: 'JP',
+        userAuthToken: 'tok_admin_test_0123456789abcdef',
+        appId: '312369995',
+        appSecret: 'sec_admin_test_0123456789abcdef',
+      },
+    });
+    assert.equal(addRes.statusCode, 200);
+    const addData = JSON.parse(addRes.payload);
+    assert.equal(addData.ok, true);
+    assert.equal(addData.account.countryCode, 'JP');
+    assert.equal(addData.account.status, 'alive');
+    assert.match(addData.account.tokenPreview, /••••/);
+
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/admin/qobuz-accounts',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(listRes.statusCode, 200);
+    const listData = JSON.parse(listRes.payload);
+    assert.ok(listData.accounts.some((a: any) => a.id === addData.account.id));
+
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/qobuz-accounts/${addData.account.id}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(delRes.statusCode, 200);
+  } finally {
+    qobuzPool.setFetchImpl(fetch);
+  }
 });
 
 test.after(async () => {

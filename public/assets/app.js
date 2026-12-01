@@ -5,6 +5,7 @@
 
   var URLS = {
     master: origin + '/manifest.json',
+    qobuz: origin + '/p/qobuz/manifest.json',
     arcod: origin + '/p/arcod/manifest.json',
     monochrome: origin + '/p/monochrome/manifest.json',
   };
@@ -128,6 +129,7 @@
 
   function hydrateUrls() {
     if ($('master-url-text')) $('master-url-text').textContent = URLS.master;
+    if ($('qobuz-url-text')) $('qobuz-url-text').textContent = URLS.qobuz;
     if ($('arcod-url-text')) $('arcod-url-text').textContent = URLS.arcod;
     if ($('monochrome-url-text')) $('monochrome-url-text').textContent = URLS.monochrome;
   }
@@ -143,7 +145,9 @@
 
         data.sources.forEach(function (src) {
           var lower = String(src.name || '').toLowerCase();
-          var key = lower.indexOf('monochrome') >= 0 ? 'monochrome' : (lower.indexOf('arcod') >= 0 || lower.indexOf('instable') >= 0 ? 'arcod' : '');
+          var key = lower.indexOf('monochrome') >= 0
+            ? 'monochrome'
+            : (lower.indexOf('arcod') >= 0 || lower.indexOf('instable') >= 0 ? 'arcod' : '');
           var badge = key ? $('badge-' + key) : null;
           if (badge) {
             badge.textContent = src.status === 'operational'
@@ -153,6 +157,110 @@
         });
       })
       .catch(function () {});
+  }
+
+  function refreshQobuzPool() {
+    fetch('/api/qobuz/pool-summary', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (!data || !data.summary) return;
+        var s = data.summary;
+        var regions = s.countries && s.countries.length ? s.countries.join(', ') : 'No regions yet';
+        var pill = $('donate-pool-stats');
+        if (pill) {
+          pill.textContent = s.alive + ' Alive · ' + s.rateLimited + ' Limited · Regions: ' + regions;
+        }
+        var qbBadge = $('badge-qobuz');
+        if (qbBadge) {
+          qbBadge.textContent = s.alive > 0 ? s.alive + ' Alive (' + regions + ')' : '0 Accounts in Pool';
+        }
+        var select = $('donate-country');
+        if (select && Array.isArray(data.countries) && data.countries.length > 0 && !select.getAttribute('data-hydrated')) {
+          select.setAttribute('data-hydrated', '1');
+          select.innerHTML = data.countries
+            .map(function (c) {
+              return '<option value="' + escapeHtml(c.code) + '">' + escapeHtml(c.code + ' — ' + c.name) + '</option>';
+            })
+            .join('') + '<option value="CUSTOM">Other ISO code…</option>';
+        }
+      })
+      .catch(function () {});
+  }
+
+  function submitDonateAccount(ev) {
+    ev.preventDefault();
+    var sel = $('donate-country');
+    var customEl = $('donate-country-custom');
+    var countryCode = sel && sel.value === 'CUSTOM' && customEl ? customEl.value.trim().toUpperCase() : (sel ? sel.value : 'JP');
+    var userId = $('donate-userid') ? $('donate-userid').value.trim() : '';
+    var appId = $('donate-appid') ? $('donate-appid').value.trim() : '';
+    var appSecret = $('donate-appsecret') ? $('donate-appsecret').value.trim() : '';
+    var userAuthToken = $('donate-token') ? $('donate-token').value.trim() : '';
+    var btn = $('btn-donate-submit');
+    var fb = $('donate-feedback');
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Verifying on Qobuz…';
+    }
+    if (fb) {
+      fb.hidden = false;
+      fb.className = 'feedback-banner';
+      fb.textContent = 'Testing Qobuz login & signed FLAC stream playback…';
+    }
+
+    fetch('/api/qobuz/donate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        countryCode: countryCode,
+        userId: userId,
+        appId: appId,
+        appSecret: appSecret,
+        userAuthToken: userAuthToken,
+      }),
+    })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (res) {
+        if (res.ok && res.d && res.d.ok) {
+          if (fb) {
+            fb.className = 'feedback-banner is-ok';
+            fb.innerHTML =
+              '<strong>Verified &amp; Added!</strong> Country: ' +
+              escapeHtml(res.d.account.countryCode) +
+              ' · User ID: ' +
+              escapeHtml(res.d.account.userId) +
+              ' · Tier: ' +
+              escapeHtml(res.d.account.subscriptionLabel) +
+              ' (' +
+              escapeHtml(String(res.d.account.lastLatencyMs || 0)) +
+              'ms)';
+          }
+          if ($('donate-token')) $('donate-token').value = '';
+          if ($('donate-appsecret')) $('donate-appsecret').value = '';
+          if ($('donate-userid')) $('donate-userid').value = '';
+          showToast('Account verified & added to Direct Qobuz pool');
+          refreshQobuzPool();
+          refreshTelemetry();
+        } else {
+          if (fb) {
+            fb.className = 'feedback-banner is-err';
+            fb.innerHTML = '<strong>Verification Failed:</strong> ' + escapeHtml((res.d && res.d.error) || 'Rejected by Qobuz');
+          }
+        }
+      })
+      .catch(function (err) {
+        if (fb) {
+          fb.className = 'feedback-banner is-err';
+          fb.textContent = 'Network error: ' + err.message;
+        }
+      })
+      .finally(function () {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Verify & Add to Pool';
+        }
+      });
   }
 
   function refreshCommunity(manual) {
@@ -547,6 +655,8 @@
   window.stopMiniPlayer = stopMiniPlayer;
   window.mintGuestGateway = mintGuestGateway;
   window.openClaimPrompt = openClaimPrompt;
+  window.submitDonateAccount = submitDonateAccount;
+  window.refreshQobuzPool = refreshQobuzPool;
 
   document.addEventListener('DOMContentLoaded', function () {
     var savedTheme = 'aurora';
@@ -559,8 +669,17 @@
     setTheme(savedTheme);
     hydrateUrls();
     refreshTelemetry();
+    refreshQobuzPool();
     refreshCommunity(false);
     loadSessionGateway();
+
+    var donateSel = $('donate-country');
+    if (donateSel) {
+      donateSel.addEventListener('change', function () {
+        var customWrap = $('donate-country-custom-wrap');
+        if (customWrap) customWrap.hidden = donateSel.value !== 'CUSTOM';
+      });
+    }
 
     var input = $('portal-search-input');
     if (input) {
