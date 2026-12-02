@@ -3,9 +3,11 @@ import test from 'node:test';
 import { loadConfig } from '../src/config.js';
 import {
   TidalAccountPool,
+  buildTidalHeaders,
   decodeTidalManifestUrl,
   parseTidalJwt,
   resolveTidalClientId,
+  resolveTidalEndpoint,
   verifyTidalCredentials,
 } from '../src/tidal-pool.js';
 import { DirectTidalProvider } from '../src/providers/direct-tidal.js';
@@ -252,4 +254,88 @@ test('DirectTidalProvider supports Dolby Atmos streams and fails over across acc
   const updated = await pool.listAdminAccounts();
   assert.equal(updated.summary.rateLimited, 1);
   assert.equal(updated.summary.alive, 1);
+});
+
+test('Cloudflare Worker proxy config routes auth and api calls through TIDAL_PROXY_URL with X-Relay-Key', async () => {
+  assert.equal(
+    resolveTidalEndpoint('auth', '/v1/oauth2/token'),
+    'https://auth.tidal.com/v1/oauth2/token',
+  );
+  assert.equal(
+    resolveTidalEndpoint('api', '/v1/sessions', 'https://relay.example.workers.dev/'),
+    'https://relay.example.workers.dev/api/v1/sessions',
+  );
+  assert.equal(
+    resolveTidalEndpoint('auth', '/v1/oauth2/token', 'https://relay.example.workers.dev/'),
+    'https://relay.example.workers.dev/auth/v1/oauth2/token',
+  );
+
+  const directHeaders = buildTidalHeaders({ Accept: 'application/json' });
+  assert.equal(directHeaders['X-Relay-Key'], undefined);
+
+  const seenCalls: Array<{ url: string; relayKey?: string }> = [];
+  const cfg = {
+    ...loadConfig(),
+    tidalAccountsFilePath: undefined,
+    tidalProxyUrl: 'https://relay.example.workers.dev',
+    tidalProxySecret: 'super-secret-relay-key',
+  };
+
+  const rt = makeFakeJwt({ type: 'o2_refresh', uid: 7070, cid: 13319 });
+  const at = makeFakeJwt({ type: 'o2_access', uid: 7070, exp: Math.floor(Date.now() / 1000) + 3600 });
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const u = String(input);
+    const headers = init?.headers as Record<string, string> | undefined;
+    seenCalls.push({ url: u, relayKey: headers?.['X-Relay-Key'] });
+
+    if (u.startsWith('https://relay.example.workers.dev/auth/v1/oauth2/token')) {
+      return new Response(JSON.stringify({
+        access_token: at,
+        expires_in: 14400,
+        user: { userId: 7070, countryCode: 'NZ' },
+      }), { status: 200 });
+    }
+    if (u.startsWith('https://relay.example.workers.dev/api/v1/users/7070/subscription')) {
+      return new Response(JSON.stringify({
+        status: 'ACTIVE',
+        premiumAccess: true,
+        highestSoundQuality: 'HI_RES',
+        subscription: { type: 'PREMIUM' },
+      }), { status: 200 });
+    }
+    if (u.startsWith('https://relay.example.workers.dev/api/v1/tracks/')) {
+      return new Response(JSON.stringify({
+        audioQuality: 'LOSSLESS',
+        audioMode: 'STEREO',
+        manifestMimeType: 'application/vnd.tidal.bts',
+        manifest: b64Json({
+          mimeType: 'audio/flac',
+          codecs: 'flac',
+          encryptionType: 'NONE',
+          urls: ['https://sp-pr-cf.audio.tidal.com/proxied.flac?Expires=1899999999'],
+        }),
+      }), { status: 200 });
+    }
+    if (u.startsWith('https://relay.example.workers.dev/api/v1/search/tracks')) {
+      return new Response(JSON.stringify({
+        items: [{ id: 123456, title: 'Relayed Song', artist: { name: 'Worker' }, allowStreaming: true, streamReady: true }],
+      }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const pool = new TidalAccountPool();
+  pool.configure(cfg, mockFetch);
+  const added = await pool.verifyAndAddAccount({ countryCode: 'NZ', refreshToken: rt });
+  assert.equal(added.ok, true);
+
+  const direct = new DirectTidalProvider(cfg, mockFetch, pool);
+  const tracks = await direct.search('Relayed Song', 'LOSSLESS', 'auto');
+  assert.equal(tracks.length, 1);
+  const stream = await direct.getStream('tidal:123456', 'LOSSLESS', 'auto');
+  assert.equal(stream?.url, 'https://sp-pr-cf.audio.tidal.com/proxied.flac?Expires=1899999999');
+
+  assert.ok(seenCalls.length >= 4);
+  assert.equal(seenCalls.every(c => c.url.startsWith('https://relay.example.workers.dev/') && c.relayKey === 'super-secret-relay-key'), true);
 });

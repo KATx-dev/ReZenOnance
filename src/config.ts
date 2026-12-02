@@ -39,6 +39,8 @@ export interface Config {
   tidalClientSecret?: string;
   tidalCountryCode?: string;
   tidalUserId?: string;
+  tidalProxyUrl?: string;
+  tidalProxySecret?: string;
   googleClientId?: string;
   googleClientSecret?: string;
   discordClientId?: string;
@@ -98,6 +100,8 @@ export function loadConfig(): Config {
     tidalClientSecret: process.env.TIDAL_CLIENT_SECRET || undefined,
     tidalCountryCode: process.env.TIDAL_COUNTRY_CODE || undefined,
     tidalUserId: process.env.TIDAL_USER_ID || undefined,
+    tidalProxyUrl: process.env.TIDAL_PROXY_URL || undefined,
+    tidalProxySecret: process.env.TIDAL_PROXY_SECRET || undefined,
     googleClientId: process.env.GOOGLE_CLIENT_ID,
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
     discordClientId: process.env.DISCORD_CLIENT_ID,

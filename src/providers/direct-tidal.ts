@@ -1,11 +1,13 @@
 import type { Config } from '../config.js';
 import type { FetchLike } from '../qobuz-pool.js';
 import {
-  TIDAL_API_BASE,
+  buildTidalHeaders,
   decodeTidalManifestUrl,
+  resolveTidalEndpoint,
   tidalPool,
   type TidalAccountPool,
   type TidalAccountRecord,
+  type TidalProxyConfig,
 } from '../tidal-pool.js';
 import type { QobuzProvider, QobuzStream, QobuzTrack, Quality } from '../types.js';
 import { UpstreamError } from './http.js';
@@ -44,16 +46,20 @@ export class DirectTidalProvider implements QobuzProvider {
           continue;
         }
 
+        const proxy = this.activeProxyConfig();
         const buildUrl = () => {
-          const url = new URL(`${TIDAL_API_BASE}/search/tracks`);
-          url.searchParams.set('query', query);
-          url.searchParams.set('limit', '20');
-          url.searchParams.set('countryCode', account.countryCode || 'US');
-          return url.toString();
+          const qs = new URLSearchParams({
+            query,
+            limit: '20',
+            countryCode: account.countryCode || 'US',
+          });
+          return resolveTidalEndpoint('api', `/v1/search/tracks?${qs.toString()}`, proxy.proxyUrl);
         };
+        const makeHeaders = (tk: string) =>
+          buildTidalHeaders({ Authorization: `Bearer ${tk}`, Accept: 'application/json' }, proxy);
 
         let res = await this.fetchImpl(buildUrl(), {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+          headers: makeHeaders(token),
           signal: AbortSignal.timeout(Math.max(this.config.requestTimeoutMs, 10000)),
         });
 
@@ -62,7 +68,7 @@ export class DirectTidalProvider implements QobuzProvider {
           if (refreshed) {
             token = refreshed;
             res = await this.fetchImpl(buildUrl(), {
-              headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+              headers: makeHeaders(token),
               signal: AbortSignal.timeout(Math.max(this.config.requestTimeoutMs, 10000)),
             });
           }
@@ -193,6 +199,14 @@ export class DirectTidalProvider implements QobuzProvider {
     return null;
   }
 
+  private activeProxyConfig(): TidalProxyConfig {
+    const poolProxy = this.pool.getProxyConfig();
+    return {
+      proxyUrl: this.config.tidalProxyUrl?.trim() || poolProxy.proxyUrl,
+      proxySecret: this.config.tidalProxySecret?.trim() || poolProxy.proxySecret,
+    };
+  }
+
   private async fetchPlaybackInfo(
     account: TidalAccountRecord,
     accessToken: string,
@@ -201,18 +215,25 @@ export class DirectTidalProvider implements QobuzProvider {
     immersiveAudio: boolean,
     requestedQuality: Quality,
   ): Promise<QobuzStream | null> {
-    const url = new URL(`${TIDAL_API_BASE}/tracks/${trackId}/playbackinfopostpaywall`);
-    url.searchParams.set('audioquality', tidalQuality);
-    url.searchParams.set('playbackmode', 'STREAM');
-    url.searchParams.set('assetpresentation', 'FULL');
-    url.searchParams.set('immersiveaudio', immersiveAudio ? 'true' : 'false');
-    url.searchParams.set('countryCode', account.countryCode || 'US');
+    const proxy = this.activeProxyConfig();
+    const qs = new URLSearchParams({
+      audioquality: tidalQuality,
+      playbackmode: 'STREAM',
+      assetpresentation: 'FULL',
+      immersiveaudio: immersiveAudio ? 'true' : 'false',
+      countryCode: account.countryCode || 'US',
+    });
+    const endpoint = resolveTidalEndpoint(
+      'api',
+      `/v1/tracks/${trackId}/playbackinfopostpaywall?${qs.toString()}`,
+      proxy.proxyUrl,
+    );
 
-    const res = await this.fetchImpl(url.toString(), {
-      headers: {
+    const res = await this.fetchImpl(endpoint, {
+      headers: buildTidalHeaders({
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',
-      },
+      }, proxy),
       signal: AbortSignal.timeout(Math.max(this.config.requestTimeoutMs, 10000)),
     });
 

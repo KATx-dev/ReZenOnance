@@ -9,6 +9,34 @@ import { maskCredential, type FetchLike } from './qobuz-pool.js';
 export const TIDAL_API_BASE = 'https://api.tidal.com/v1';
 export const TIDAL_AUTH_URL = 'https://auth.tidal.com/v1/oauth2/token';
 
+export interface TidalProxyConfig {
+  proxyUrl?: string;
+  proxySecret?: string;
+}
+
+export function resolveTidalEndpoint(
+  target: 'api' | 'auth',
+  pathWithQuery: string,
+  proxyUrl?: string,
+): string {
+  const cleanPath = pathWithQuery.startsWith('/') ? pathWithQuery : `/${pathWithQuery}`;
+  const cleanProxy = (proxyUrl ?? '').trim().replace(/\/+$/, '');
+  if (cleanProxy) {
+    return `${cleanProxy}/${target}${cleanPath}`;
+  }
+  return target === 'auth' ? `https://auth.tidal.com${cleanPath}` : `https://api.tidal.com${cleanPath}`;
+}
+
+export function buildTidalHeaders(
+  base: Record<string, string>,
+  proxy?: TidalProxyConfig,
+): Record<string, string> {
+  if (proxy?.proxyUrl?.trim() && proxy?.proxySecret?.trim()) {
+    return { ...base, 'X-Relay-Key': proxy.proxySecret.trim() };
+  }
+  return base;
+}
+
 export interface TidalCountryOption {
   code: string;
   name: string;
@@ -277,6 +305,7 @@ export async function refreshTidalAccessToken(
   clientId: string,
   clientSecret: string,
   fetchFn: FetchLike = fetch,
+  proxy?: TidalProxyConfig,
 ): Promise<{
   ok: boolean;
   accessToken?: string;
@@ -296,12 +325,12 @@ export async function refreshTidalAccessToken(
   }
 
   try {
-    const res = await fetchFn(TIDAL_AUTH_URL, {
+    const res = await fetchFn(resolveTidalEndpoint('auth', '/v1/oauth2/token', proxy?.proxyUrl), {
       method: 'POST',
-      headers: {
+      headers: buildTidalHeaders({
         'Content-Type': 'application/x-www-form-urlencoded',
         Accept: 'application/json',
-      },
+      }, proxy),
       body: params.toString(),
       signal: AbortSignal.timeout(10_000),
     });
@@ -333,6 +362,7 @@ export async function refreshTidalAccessToken(
 export async function verifyTidalCredentials(
   input: TidalAccountInput,
   fetchFn: FetchLike = fetch,
+  proxy?: TidalProxyConfig,
 ): Promise<VerifyTidalResult> {
   const combinedToken = (input.token ?? '').trim();
   let refreshToken = (input.refreshToken ?? '').trim();
@@ -367,7 +397,7 @@ export async function verifyTidalCredentials(
   const startedAt = Date.now();
 
   if (refreshToken) {
-    const refreshed = await refreshTidalAccessToken(refreshToken, clientId, clientSecret, fetchFn);
+    const refreshed = await refreshTidalAccessToken(refreshToken, clientId, clientSecret, fetchFn, proxy);
     if (!refreshed.ok || !refreshed.accessToken) {
       return {
         ok: false,
@@ -381,15 +411,15 @@ export async function verifyTidalCredentials(
     if (refreshed.countryCode && !detectedCountry) detectedCountry = refreshed.countryCode;
   }
 
-  const headers: Record<string, string> = {
+  const headers = buildTidalHeaders({
     Authorization: `Bearer ${accessToken}`,
     Accept: 'application/json',
-  };
+  }, proxy);
 
   // Resolve session details if UID or countryCode is missing
   if (!detectedUid || !detectedCountry) {
     try {
-      const sessRes = await fetchFn(`${TIDAL_API_BASE}/sessions`, {
+      const sessRes = await fetchFn(resolveTidalEndpoint('api', '/v1/sessions', proxy?.proxyUrl), {
         headers,
         signal: AbortSignal.timeout(8_000),
       });
@@ -425,7 +455,11 @@ export async function verifyTidalCredentials(
 
   try {
     const subRes = await fetchFn(
-      `${TIDAL_API_BASE}/users/${encodeURIComponent(detectedUid)}/subscription?countryCode=${encodeURIComponent(detectedCountry)}`,
+      resolveTidalEndpoint(
+        'api',
+        `/v1/users/${encodeURIComponent(detectedUid)}/subscription?countryCode=${encodeURIComponent(detectedCountry)}`,
+        proxy?.proxyUrl,
+      ),
       { headers, signal: AbortSignal.timeout(8_000) },
     );
 
@@ -479,14 +513,20 @@ export async function verifyTidalCredentials(
     if (playbackVerified) break;
     for (const q of qualityOrder) {
       try {
-        const u = new URL(`${TIDAL_API_BASE}/tracks/${tid}/playbackinfopostpaywall`);
-        u.searchParams.set('audioquality', q);
-        u.searchParams.set('playbackmode', 'STREAM');
-        u.searchParams.set('assetpresentation', 'FULL');
-        u.searchParams.set('immersiveaudio', 'false');
-        u.searchParams.set('countryCode', detectedCountry);
+        const pParams = new URLSearchParams({
+          audioquality: q,
+          playbackmode: 'STREAM',
+          assetpresentation: 'FULL',
+          immersiveaudio: 'false',
+          countryCode: detectedCountry,
+        });
+        const probeEndpoint = resolveTidalEndpoint(
+          'api',
+          `/v1/tracks/${tid}/playbackinfopostpaywall?${pParams.toString()}`,
+          proxy?.proxyUrl,
+        );
 
-        const pRes = await fetchFn(u.toString(), { headers, signal: AbortSignal.timeout(8_000) });
+        const pRes = await fetchFn(probeEndpoint, { headers, signal: AbortSignal.timeout(8_000) });
         if (pRes.status === 429) {
           return { ok: false, status: 'rate_limited', error: 'Tidal rate-limited playback probe (HTTP 429).' };
         }
@@ -566,9 +606,14 @@ export class TidalAccountPool {
   private loadPromise: Promise<void> | null = null;
   private persistTimer?: ReturnType<typeof setTimeout>;
   private fetchImpl: FetchLike = fetch;
+  private proxyConfig: TidalProxyConfig = {};
 
   configure(config: Config, fetchImpl?: FetchLike): void {
     if (fetchImpl) this.fetchImpl = fetchImpl;
+    this.proxyConfig = {
+      proxyUrl: config.tidalProxyUrl?.trim() || undefined,
+      proxySecret: config.tidalProxySecret?.trim() || undefined,
+    };
     this.accounts.clear();
     this.loadedRemote = false;
     this.loadPromise = null;
@@ -618,6 +663,10 @@ export class TidalAccountPool {
 
   setFetchImpl(fetchImpl: FetchLike): void {
     this.fetchImpl = fetchImpl;
+  }
+
+  getProxyConfig(): TidalProxyConfig {
+    return { ...this.proxyConfig };
   }
 
   private seedFromEnv(config: Config): void {
@@ -913,7 +962,7 @@ export class TidalAccountPool {
     verification?: VerifyTidalResult;
   }> {
     await this.ensureLoaded();
-    const verification = await verifyTidalCredentials(input, this.fetchImpl);
+    const verification = await verifyTidalCredentials(input, this.fetchImpl, this.proxyConfig);
     if (!verification.ok || !verification.accessToken) {
       return { ok: false, error: verification.error || 'Tidal account verification failed.', verification };
     }
@@ -974,6 +1023,7 @@ export class TidalAccountPool {
       account.clientId || resolveTidalClientId(parseTidalJwt(account.refreshToken)),
       account.clientSecret || '',
       this.fetchImpl,
+      this.proxyConfig,
     );
     if (!refreshed.ok || !refreshed.accessToken) {
       if (refreshed.isAuthDead) {
@@ -1004,6 +1054,7 @@ export class TidalAccountPool {
         clientSecret: rec.clientSecret,
       },
       this.fetchImpl,
+      this.proxyConfig,
     );
 
     const now = Date.now();
