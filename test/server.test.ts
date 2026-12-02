@@ -101,14 +101,16 @@ test('GET /api/telemetry returns telemetry data', async () => {
   assert.ok(Array.isArray(data.sources));
 });
 
-test('GET /manifest.json returns valid BitChord contract', async () => {
+test('GET /manifest.json returns valid BitChord contract named ReZen with Dolby Atmos setting', async () => {
   const res = await app.inject({ method: 'GET', url: '/manifest.json' });
   assert.equal(res.statusCode, 200);
   const data = JSON.parse(res.payload);
   assert.equal(data.id, 'com.bitchord.qobuz');
+  assert.equal(data.name, 'ReZen');
   assert.deepEqual(data.resources, ['search', 'stream']);
   assert.equal(data.allowDownloads, 0);
   assert.ok(Array.isArray(data.settings));
+  assert.ok(data.settings.some((s: any) => s.key === 'atmos'));
 });
 
 test('GET /u/:userSlug/manifest.json returns valid personal gateway manifest', async () => {
@@ -548,6 +550,110 @@ test('Direct Qobuz Pool & Donate APIs enforce validation, mask credentials, and 
     assert.equal(delRes.statusCode, 200);
   } finally {
     qobuzPool.setFetchImpl(fetch);
+  }
+});
+
+test('Direct Tidal Split manifest, Pool & Donate APIs support Dolby Atmos, masking, and admin CRUD', async () => {
+  const mRes = await app.inject({ method: 'GET', url: '/p/tidal/manifest.json' });
+  assert.equal(mRes.statusCode, 200);
+  const manifest = JSON.parse(mRes.payload);
+  assert.equal(manifest.id, 'com.bitchord.qobuz.tidal');
+  assert.match(manifest.name, /Tidal/i);
+
+  const sumRes = await app.inject({ method: 'GET', url: '/api/tidal/pool-summary' });
+  assert.equal(sumRes.statusCode, 200);
+  const sumData = JSON.parse(sumRes.payload);
+  assert.equal(sumData.ok, true);
+  assert.ok(sumData.countries.some((c: any) => c.code === 'NZ'));
+
+  const badDonate = await app.inject({
+    method: 'POST',
+    url: '/api/tidal/donate',
+    payload: { countryCode: 'NZ' },
+  });
+  assert.equal(badDonate.statusCode, 400);
+
+  const unauthTidal = await app.inject({ method: 'GET', url: '/api/admin/tidal-accounts' });
+  assert.equal(unauthTidal.statusCode, 401);
+
+  const adminHtmlRes = await app.inject({ method: 'GET', url: '/admin' });
+  assert.equal(adminHtmlRes.statusCode, 200);
+  assert.match(adminHtmlRes.payload, /tidal-add-form/);
+
+  const homeHtmlRes = await app.inject({ method: 'GET', url: '/' });
+  assert.equal(homeHtmlRes.statusCode, 200);
+  assert.match(homeHtmlRes.payload, /\/p\/tidal\/manifest\.json/);
+  assert.match(homeHtmlRes.payload, /donate-tidal-form/);
+
+  const loginRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/login',
+    payload: { password: config.adminPassword },
+  });
+  const { token } = JSON.parse(loginRes.payload);
+
+  const hdr = Buffer.from(JSON.stringify({ alg: 'ES512' })).toString('base64url');
+  const pld = Buffer.from(JSON.stringify({ type: 'o2_refresh', uid: 208679059, cid: 13319 })).toString('base64url');
+  const fakeRt = `${hdr}.${pld}.sig`;
+  const fakeAt = `${hdr}.${Buffer.from(JSON.stringify({ type: 'o2_access', uid: 208679059, exp: 1899999999 })).toString('base64url')}.sig`;
+
+  const { tidalPool } = await import('../src/tidal-pool.js');
+  tidalPool.setFetchImpl(async (input) => {
+    const u = String(input);
+    if (u.includes('/oauth2/token')) {
+      return new Response(JSON.stringify({
+        access_token: fakeAt,
+        expires_in: 14400,
+        user: { userId: 208679059, countryCode: 'NZ' },
+      }), { status: 200 });
+    }
+    if (u.includes('/subscription')) {
+      return new Response(JSON.stringify({
+        status: 'ACTIVE',
+        premiumAccess: true,
+        highestSoundQuality: 'HI_RES',
+        subscription: { type: 'PREMIUM' },
+      }), { status: 200 });
+    }
+    if (u.includes('/playbackinfopostpaywall')) {
+      return new Response(JSON.stringify({
+        audioQuality: 'LOSSLESS',
+        audioMode: 'STEREO',
+        manifestMimeType: 'application/vnd.tidal.bts',
+        manifest: Buffer.from(JSON.stringify({
+          mimeType: 'audio/flac',
+          codecs: 'flac',
+          encryptionType: 'NONE',
+          urls: ['https://sp-pr-cf.audio.tidal.com/ok.flac?Expires=1899999999'],
+        })).toString('base64'),
+      }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  });
+
+  try {
+    const addRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/tidal-accounts',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { countryCode: 'NZ', token: fakeRt },
+    });
+    assert.equal(addRes.statusCode, 200);
+    const addData = JSON.parse(addRes.payload);
+    assert.equal(addData.ok, true);
+    assert.equal(addData.account.countryCode, 'NZ');
+    assert.equal(addData.account.userId, '208679059');
+    assert.equal(addData.account.supportsDolbyAtmos, true);
+    assert.match(addData.account.refreshTokenPreview, /••••/);
+
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/tidal-accounts/${addData.account.id}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(delRes.statusCode, 200);
+  } finally {
+    tidalPool.setFetchImpl(fetch);
   }
 });
 

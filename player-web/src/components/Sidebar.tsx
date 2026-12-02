@@ -101,11 +101,13 @@ export function Sidebar({ onCreatePlaylist }: SidebarProps) {
           <small>
             {state.providerRoute === '/p/qobuz'
               ? 'Direct Qobuz'
-              : state.providerRoute === '/p/arcod'
-                ? 'Arcod split'
-                : state.providerRoute === '/p/monochrome'
-                  ? 'Monochrome split'
-                  : 'Master lossless'}
+              : state.providerRoute === '/p/tidal'
+                ? 'Direct Tidal · Atmos'
+                : state.providerRoute === '/p/arcod'
+                  ? 'Arcod split'
+                  : state.providerRoute === '/p/monochrome'
+                    ? 'Monochrome split'
+                    : 'Master lossless'}
           </small>
         </span>
         <button

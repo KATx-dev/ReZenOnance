@@ -32,6 +32,8 @@ export interface Track {
   artworkURL?: string;
   format?: string;
   audioQuality?: string;
+  audioModes?: string[];
+  atmos?: boolean;
   provider?: string;
   lyrics: LyricLine[];
 }
@@ -77,6 +79,6 @@ export type ThemeId = 'aurora' | 'sunset' | 'noir' | 'mono';
 
 export type PanelTab = 'queue' | 'lyrics' | 'eq' | 'visuals';
 
-export type ProviderRoute = '' | '/p/qobuz' | '/p/arcod' | '/p/monochrome';
+export type ProviderRoute = '' | '/p/qobuz' | '/p/tidal' | '/p/arcod' | '/p/monochrome';
 
-export type QualityTier = 'LOSSLESS' | 'HIGH' | 'LOW';
+export type QualityTier = 'LOSSLESS' | 'DOLBY_ATMOS' | 'HIGH' | 'LOW';

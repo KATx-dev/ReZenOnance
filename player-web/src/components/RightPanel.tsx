@@ -262,12 +262,14 @@ function LyricsTab() {
 const ROUTES: Array<{ route: ProviderRoute; label: string; sub: string }> = [
   { route: '', label: 'Master Engine', sub: 'Parallel race across all active lossless sources' },
   { route: '/p/qobuz', label: 'Direct Qobuz', sub: 'Force /p/qobuz signed pool' },
+  { route: '/p/tidal', label: 'Direct Tidal', sub: 'Force /p/tidal Hi-Res & Dolby Atmos pool' },
   { route: '/p/arcod', label: 'Arcod Split', sub: 'Force /p/arcod hi-res mirror' },
   { route: '/p/monochrome', label: 'Monochrome Split', sub: 'Force /p/monochrome FLAC cluster' },
 ];
 
 const QUALITIES: Array<{ tier: QualityTier; label: string }> = [
   { tier: 'LOSSLESS', label: 'FLAC Lossless' },
+  { tier: 'DOLBY_ATMOS', label: 'Dolby Atmos' },
   { tier: 'HIGH', label: '320kbps AAC' },
   { tier: 'LOW', label: 'Data Saver' },
 ];

@@ -90,7 +90,7 @@ function toTrack(raw: RecordValue): QobuzTrack | null {
   };
 }
 
-function qualityId(quality: Quality): string { return quality === 'LOSSLESS' ? '27' : '5'; }
+function qualityId(quality: Quality): string { return quality === 'LOSSLESS' || quality === 'DOLBY_ATMOS' ? '27' : '5'; }
 function mimeFormat(value: unknown): string | undefined { return typeof value === 'string' ? value.split('/').pop() : undefined; }
 function isRecord(value: unknown): value is RecordValue { return typeof value === 'object' && value !== null; }
 function retryable(status: number): boolean { return status === 408 || status === 425 || status === 429 || status >= 500; }

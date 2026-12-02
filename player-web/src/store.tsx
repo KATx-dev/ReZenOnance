@@ -210,11 +210,11 @@ function initialState(): PlayerState {
       repeat: saved.repeat ?? base.repeat,
       shuffle: Boolean(saved.shuffle),
       providerRoute:
-        saved.providerRoute === '/p/qobuz' || saved.providerRoute === '/p/arcod' || saved.providerRoute === '/p/monochrome'
+        saved.providerRoute === '/p/qobuz' || saved.providerRoute === '/p/tidal' || saved.providerRoute === '/p/arcod' || saved.providerRoute === '/p/monochrome'
           ? saved.providerRoute
           : '',
       quality:
-        saved.quality === 'HIGH' || saved.quality === 'LOW' || saved.quality === 'LOSSLESS'
+        saved.quality === 'HIGH' || saved.quality === 'LOW' || saved.quality === 'LOSSLESS' || saved.quality === 'DOLBY_ATMOS'
           ? saved.quality
           : 'LOSSLESS',
       eqPreset: typeof saved.eqPreset === 'string' ? saved.eqPreset : 'flat',
@@ -725,8 +725,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
 
     const prefix = state.providerRoute;
+    const atmos = state.quality === 'DOLBY_ATMOS' ? 'only' : 'auto';
     const qs = new URLSearchParams({
       quality: state.quality,
+      atmos,
       title: currentTrack.title,
       artist: currentTrack.artist,
       album: currentTrack.album,
@@ -808,7 +810,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (!trimmed) return [];
       const prefix = stateRef.current.providerRoute;
       const quality = stateRef.current.quality;
-      const url = `${prefix}/search?q=${encodeURIComponent(trimmed)}&quality=${encodeURIComponent(quality)}`;
+      const atmos = quality === 'DOLBY_ATMOS' ? 'only' : 'auto';
+      const url = `${prefix}/search?q=${encodeURIComponent(trimmed)}&quality=${encodeURIComponent(quality)}&atmos=${encodeURIComponent(atmos)}`;
       const res = await fetch(url);
       if (!res.ok) return [];
       const data = (await res.json()) as { tracks?: ApiPublicTrack[] };

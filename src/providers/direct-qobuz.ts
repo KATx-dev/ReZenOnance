@@ -179,7 +179,7 @@ class AccountAuthError extends Error {
 }
 
 function formatOrderForQuality(quality: Quality): string[] {
-  if (quality === 'LOSSLESS') return ['27', '7', '6', '5'];
+  if (quality === 'LOSSLESS' || quality === 'DOLBY_ATMOS') return ['27', '7', '6', '5'];
   return ['5'];
 }
 

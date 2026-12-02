@@ -6,9 +6,11 @@
   var URLS = {
     master: origin + '/manifest.json',
     qobuz: origin + '/p/qobuz/manifest.json',
+    tidal: origin + '/p/tidal/manifest.json',
     arcod: origin + '/p/arcod/manifest.json',
     monochrome: origin + '/p/monochrome/manifest.json',
   };
+  var activeDonateService = 'qobuz';
 
   var personalManifestUrl = '';
   var auditionAudio = new Audio();
@@ -69,7 +71,7 @@
     });
   }
 
-  function switchView(name) {
+  function switchView(name, subService) {
     document.querySelectorAll('[data-nav]').forEach(function (btn) {
       btn.classList.toggle('is-active', btn.getAttribute('data-nav') === name);
     });
@@ -83,6 +85,23 @@
         sec.hidden = kind !== name;
       }
     });
+
+    if (name === 'donate' && subService) {
+      switchDonateService(subService);
+    }
+  }
+
+  function switchDonateService(service) {
+    activeDonateService = service === 'tidal' ? 'tidal' : 'qobuz';
+    document.querySelectorAll('[data-donate-tab]').forEach(function (btn) {
+      btn.classList.toggle('is-active', btn.getAttribute('data-donate-tab') === activeDonateService);
+    });
+    var qbPanel = $('donate-panel-qobuz');
+    var tdPanel = $('donate-panel-tidal');
+    if (qbPanel) qbPanel.hidden = activeDonateService !== 'qobuz';
+    if (tdPanel) tdPanel.hidden = activeDonateService !== 'tidal';
+    if (activeDonateService === 'tidal') refreshTidalPool();
+    else refreshQobuzPool();
   }
 
   function copyText(url, label) {
@@ -130,6 +149,7 @@
   function hydrateUrls() {
     if ($('master-url-text')) $('master-url-text').textContent = URLS.master;
     if ($('qobuz-url-text')) $('qobuz-url-text').textContent = URLS.qobuz;
+    if ($('tidal-url-text')) $('tidal-url-text').textContent = URLS.tidal;
     if ($('arcod-url-text')) $('arcod-url-text').textContent = URLS.arcod;
     if ($('monochrome-url-text')) $('monochrome-url-text').textContent = URLS.monochrome;
   }
@@ -166,9 +186,11 @@
         if (!data || !data.summary) return;
         var s = data.summary;
         var regions = s.countries && s.countries.length ? s.countries.join(', ') : 'No regions yet';
-        var pill = $('donate-pool-stats');
-        if (pill) {
-          pill.textContent = s.alive + ' Alive · ' + s.rateLimited + ' Limited · Regions: ' + regions;
+        if (activeDonateService === 'qobuz') {
+          var pill = $('donate-pool-stats');
+          if (pill) {
+            pill.textContent = 'Qobuz: ' + s.alive + ' Alive · ' + s.rateLimited + ' Limited · Regions: ' + regions;
+          }
         }
         var qbBadge = $('badge-qobuz');
         if (qbBadge) {
@@ -185,6 +207,115 @@
         }
       })
       .catch(function () {});
+  }
+
+  function refreshTidalPool() {
+    fetch('/api/tidal/pool-summary', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (!data || !data.summary) return;
+        var s = data.summary;
+        var regions = s.countries && s.countries.length ? s.countries.join(', ') : 'No regions yet';
+        if (activeDonateService === 'tidal') {
+          var pill = $('donate-pool-stats');
+          if (pill) {
+            pill.textContent = 'Tidal: ' + s.alive + ' Alive · ' + (s.dolbyAtmosReady || 0) + ' Atmos · Regions: ' + regions;
+          }
+        }
+        var tdBadge = $('badge-tidal');
+        if (tdBadge) {
+          tdBadge.textContent = s.alive > 0
+            ? s.alive + ' Alive · ' + (s.dolbyAtmosReady || 0) + ' Atmos (' + regions + ')'
+            : '0 Accounts in Pool';
+        }
+        var select = $('donate-tidal-country');
+        if (select && Array.isArray(data.countries) && data.countries.length > 0 && !select.getAttribute('data-hydrated')) {
+          select.setAttribute('data-hydrated', '1');
+          select.innerHTML = data.countries
+            .map(function (c) {
+              return '<option value="' + escapeHtml(c.code) + '">' + escapeHtml(c.code + ' — ' + c.name) + '</option>';
+            })
+            .join('') + '<option value="CUSTOM">Other ISO code…</option>';
+        }
+      })
+      .catch(function () {});
+  }
+
+  function submitDonateTidalAccount(ev) {
+    ev.preventDefault();
+    var sel = $('donate-tidal-country');
+    var customEl = $('donate-tidal-country-custom');
+    var countryCode = sel && sel.value === 'CUSTOM' && customEl ? customEl.value.trim().toUpperCase() : (sel ? sel.value : 'NZ');
+    var userId = $('donate-tidal-userid') ? $('donate-tidal-userid').value.trim() : '';
+    var clientId = $('donate-tidal-clientid') ? $('donate-tidal-clientid').value.trim() : '';
+    var clientSecret = $('donate-tidal-clientsecret') ? $('donate-tidal-clientsecret').value.trim() : '';
+    var token = $('donate-tidal-token') ? $('donate-tidal-token').value.trim() : '';
+    var btn = $('btn-donate-tidal-submit');
+    var fb = $('donate-tidal-feedback');
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Verifying on Tidal…';
+    }
+    if (fb) {
+      fb.hidden = false;
+      fb.className = 'feedback-banner';
+      fb.textContent = 'Checking Tidal OAuth token, active Hi-Res / Dolby Atmos subscription, and stream playback…';
+    }
+
+    fetch('/api/tidal/donate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        countryCode: countryCode,
+        userId: userId,
+        clientId: clientId,
+        clientSecret: clientSecret,
+        token: token,
+      }),
+    })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (res) {
+        if (res.ok && res.d && res.d.ok) {
+          if (fb) {
+            fb.className = 'feedback-banner is-ok';
+            fb.innerHTML =
+              '<strong>Verified &amp; Added!</strong> Country: ' +
+              escapeHtml(res.d.account.countryCode) +
+              ' · User ID: ' +
+              escapeHtml(res.d.account.userId) +
+              ' · Tier: ' +
+              escapeHtml(res.d.account.subscriptionLabel) +
+              (res.d.account.supportsDolbyAtmos ? ' · Dolby Atmos Ready' : '') +
+              ' (' +
+              escapeHtml(String(res.d.account.lastLatencyMs || 0)) +
+              'ms)';
+          }
+          if ($('donate-tidal-token')) $('donate-tidal-token').value = '';
+          if ($('donate-tidal-clientsecret')) $('donate-tidal-clientsecret').value = '';
+          if ($('donate-tidal-userid')) $('donate-tidal-userid').value = '';
+          showToast('Tidal account verified & added to pool');
+          refreshTidalPool();
+          refreshTelemetry();
+        } else {
+          if (fb) {
+            fb.className = 'feedback-banner is-err';
+            fb.innerHTML = '<strong>Verification Failed:</strong> ' + escapeHtml((res.d && res.d.error) || 'Rejected by Tidal');
+          }
+        }
+      })
+      .catch(function (err) {
+        if (fb) {
+          fb.className = 'feedback-banner is-err';
+          fb.textContent = 'Network error: ' + err.message;
+        }
+      })
+      .finally(function () {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Verify & Add Tidal Account';
+        }
+      });
   }
 
   function submitDonateAccount(ev) {
@@ -408,8 +539,18 @@
     });
   }
 
+  function getSelectedAuditionParams() {
+    var qSel = $('portal-quality-select');
+    var chosen = qSel ? qSel.value : 'LOSSLESS';
+    if (chosen === 'DOLBY_ATMOS') {
+      return { quality: 'DOLBY_ATMOS', atmos: 'only' };
+    }
+    return { quality: chosen || 'LOSSLESS', atmos: 'auto' };
+  }
+
   function buildMetaQuery(track) {
-    var qs = 'quality=LOSSLESS';
+    var p = getSelectedAuditionParams();
+    var qs = 'quality=' + encodeURIComponent(p.quality) + '&atmos=' + encodeURIComponent(p.atmos);
     if (track.title) qs += '&title=' + encodeURIComponent(track.title);
     if (track.artist) qs += '&artist=' + encodeURIComponent(track.artist);
     if (track.album) qs += '&album=' + encodeURIComponent(track.album);
@@ -516,12 +657,13 @@
     var routePrefix = ($('portal-route-select') && $('portal-route-select').value) || '';
     var q = input ? input.value.trim() : '';
     if (!q) return showToast('Enter a search query');
+    var p = getSelectedAuditionParams();
     var btn = $('portal-search-btn');
     if (btn) {
       btn.disabled = true;
       btn.textContent = 'Searching…';
     }
-    fetch(routePrefix + '/search?q=' + encodeURIComponent(q) + '&quality=LOSSLESS')
+    fetch(routePrefix + '/search?q=' + encodeURIComponent(q) + '&quality=' + encodeURIComponent(p.quality) + '&atmos=' + encodeURIComponent(p.atmos))
       .then(function (r) { return r.json(); })
       .then(function (data) {
         var wrap = $('audition-results-wrap');
@@ -538,6 +680,9 @@
             var art = t.artworkURL
               ? '<img src="' + escapeHtml(t.artworkURL) + '" alt="" loading="lazy" />'
               : 'FLAC';
+            var isAtmos = t.atmos === true || t.audioQuality === 'DOLBY_ATMOS' || (Array.isArray(t.audioModes) && t.audioModes.indexOf('DOLBY_ATMOS') >= 0);
+            var badgeText = isAtmos ? 'DOLBY ATMOS' : (t.audioQuality || t.provider || 'lossless');
+            var badgeCls = isAtmos ? 'track-row__badge tag-atmos' : 'track-row__badge';
             var qLink =
               '/player?id=' +
               encodeURIComponent(t.id) +
@@ -554,7 +699,7 @@
               '<span class="track-row__title">' + escapeHtml(t.title) + '</span>' +
               '<span class="track-row__artist">' + escapeHtml(t.artist) + '</span>' +
               '</div>' +
-              '<span class="track-row__badge">' + escapeHtml((t.provider || 'lossless').toUpperCase()) + '</span>' +
+              '<span class="' + badgeCls + '">' + escapeHtml(String(badgeText).toUpperCase()) + '</span>' +
               '<a href="' + qLink + '" class="btn btn--plain btn--sm">In /player</a>' +
               '<button class="btn btn--solid btn--sm" data-play-id="' + escapeHtml(t.id) + '" data-play-title="' + escapeHtml(t.title) + '" data-play-artist="' + escapeHtml(t.artist) + '" data-play-album="' + escapeHtml(t.album || '') + '" data-play-art="' + escapeHtml(t.artworkURL || '') + '">Play</button>' +
               '</div>'
@@ -642,6 +787,7 @@
   }
 
   window.switchView = switchView;
+  window.switchDonateService = switchDonateService;
   window.setTheme = setTheme;
   window.copyMasterLink = copyMasterLink;
   window.copySplitLink = copySplitLink;
@@ -656,7 +802,9 @@
   window.mintGuestGateway = mintGuestGateway;
   window.openClaimPrompt = openClaimPrompt;
   window.submitDonateAccount = submitDonateAccount;
+  window.submitDonateTidalAccount = submitDonateTidalAccount;
   window.refreshQobuzPool = refreshQobuzPool;
+  window.refreshTidalPool = refreshTidalPool;
 
   document.addEventListener('DOMContentLoaded', function () {
     var savedTheme = 'aurora';
@@ -670,14 +818,29 @@
     hydrateUrls();
     refreshTelemetry();
     refreshQobuzPool();
+    refreshTidalPool();
     refreshCommunity(false);
     loadSessionGateway();
+
+    if (window.location.hash === '#donate-tidal') {
+      switchView('donate', 'tidal');
+    } else if (window.location.hash === '#donate-qobuz') {
+      switchView('donate', 'qobuz');
+    }
 
     var donateSel = $('donate-country');
     if (donateSel) {
       donateSel.addEventListener('change', function () {
         var customWrap = $('donate-country-custom-wrap');
         if (customWrap) customWrap.hidden = donateSel.value !== 'CUSTOM';
+      });
+    }
+
+    var tidalSel = $('donate-tidal-country');
+    if (tidalSel) {
+      tidalSel.addEventListener('change', function () {
+        var customWrap = $('donate-tidal-country-custom-wrap');
+        if (customWrap) customWrap.hidden = tidalSel.value !== 'CUSTOM';
       });
     }
 

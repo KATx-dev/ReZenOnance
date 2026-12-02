@@ -30,6 +30,7 @@ import {
   isUpstreamUrlExpired,
 } from './community-cache.js';
 import { qobuzPool, QOBUZ_COUNTRIES, type QobuzAccountInput } from './qobuz-pool.js';
+import { tidalPool, TIDAL_COUNTRIES, type TidalAccountInput } from './tidal-pool.js';
 import {
   type AuthSession,
   createAuthToken,
@@ -49,6 +50,7 @@ import type { QobuzProvider, Quality, PublicTrack } from './types.js';
 const config = loadConfig();
 communityCache.configure(config);
 qobuzPool.configure(config);
+tidalPool.configure(config);
 const app = Fastify({ logger: { redact: ['req.headers.authorization', 'req.headers.cookie', '*.url'] } });
 const db = new AddonDatabase(config);
 const racingEngine = createProvider(config);
@@ -100,8 +102,9 @@ app.addHook('onRequest', async (request, reply) => {
 });
 
 const manifests = {
-  root: { id: 'com.bitchord.qobuz', name: 'Qobuz', version: '1.0.0' },
+  root: { id: 'com.bitchord.qobuz', name: 'ReZen', version: '1.0.0' },
   qobuz: { id: 'com.bitchord.qobuz.direct', name: 'Direct Qobuz', version: '1.0.0' },
+  tidal: { id: 'com.bitchord.qobuz.tidal', name: 'Direct Tidal (Dolby Atmos)', version: '1.0.0' },
   qobuzdl: { id: 'com.bitchord.qobuz.qobuzdl', name: 'Legacy Source', version: '1.0.0' },
   lastbabe: { id: 'com.bitchord.qobuz.lastbabe', name: 'LastBabe Source', version: '1.0.0' },
   monochrome: { id: 'com.bitchord.qobuz.monochrome', name: 'Monochrome Lossless', version: '1.0.0' },
@@ -141,12 +144,13 @@ app.get('/health', async () => ({ ok: true }));
 
 app.get('/api/telemetry', async () => {
   const poolSummary = qobuzPool.getPublicSummarySync();
+  const tidalSummary = tidalPool.getPublicSummarySync();
   const sources = ('getSources' in (racingEngine as any) ? (racingEngine as RacingProvider).getSources() : []).map(s => ({
     name: s.name,
-    route: s.id === 'qobuz' ? '/p/qobuz' : s.id === 'monochrome' ? '/c' : s.id === 'instable' ? '/f' : `/ext/${s.id}`,
+    route: s.id === 'qobuz' ? '/p/qobuz' : s.id === 'tidal' ? '/p/tidal' : s.id === 'monochrome' ? '/c' : s.id === 'instable' ? '/f' : `/ext/${s.id}`,
     status: s.enabled !== false ? 'operational' : 'disabled',
-    quality: s.id === 'qobuz' || s.id === 'monochrome' ? '24-bit / 192 kHz FLAC' : 'FLAC Lossless',
-    latency: s.lastLatencyMs ?? (s.id === 'qobuz' ? 240 : s.id === 'monochrome' ? 310 : 380),
+    quality: s.id === 'tidal' ? '24-bit FLAC · Dolby Atmos' : s.id === 'qobuz' || s.id === 'monochrome' ? '24-bit / 192 kHz FLAC' : 'FLAC Lossless',
+    latency: s.lastLatencyMs ?? (s.id === 'qobuz' ? 240 : s.id === 'tidal' ? 260 : s.id === 'monochrome' ? 310 : 380),
   }));
 
   const mem = process.memoryUsage();
@@ -164,6 +168,7 @@ app.get('/api/telemetry', async () => {
     totalSongsServed: totalStreamsServed,
     totalSearchesServed: totalSearchesServed,
     qobuzPool: poolSummary,
+    tidalPool: tidalSummary,
     system: {
       memoryUsedMb: Math.round(mem.rss / 1024 / 1024),
       heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
@@ -174,6 +179,7 @@ app.get('/api/telemetry', async () => {
     },
     sources: sources.length > 0 ? sources : [
       { name: 'Direct Qobuz Pool', route: '/p/qobuz', status: 'operational', quality: '24-bit / 192 kHz FLAC', latency: 240 },
+      { name: 'Direct Tidal Pool', route: '/p/tidal', status: 'operational', quality: '24-bit FLAC · Dolby Atmos', latency: 260 },
       { name: 'Monochrome Lossless Core', route: '/c', status: 'operational', quality: '24-bit / 192 kHz FLAC', latency: 310 },
       { name: 'Arcod Lossless Core', route: '/f', status: 'operational', quality: 'FLAC Lossless', latency: 380 },
     ],
@@ -802,23 +808,140 @@ app.delete<{ Params: { id: string } }>(
   }
 );
 
+// Public Direct Tidal Pool summary (never exposes tokens or secrets)
+app.get('/api/tidal/pool-summary', async (_request, reply) => {
+  const summary = await tidalPool.getPublicSummary();
+  return reply.header('Cache-Control', 'no-store, max-age=0').send({
+    ok: true,
+    summary,
+    countries: TIDAL_COUNTRIES,
+  });
+});
+
+// Community Donation: verifies Tidal token + subscription + Hi-Res/Atmos stream live before adding to pool
+app.post<{ Body?: Partial<TidalAccountInput> }>(
+  '/api/tidal/donate',
+  async (request, reply) => {
+    const body = request.body ?? {};
+    const result = await tidalPool.verifyAndAddAccount({
+      countryCode: body.countryCode,
+      userId: body.userId,
+      token: body.token ? String(body.token) : undefined,
+      refreshToken: body.refreshToken ? String(body.refreshToken) : undefined,
+      accessToken: body.accessToken ? String(body.accessToken) : undefined,
+      clientId: body.clientId ? String(body.clientId) : undefined,
+      clientSecret: body.clientSecret ? String(body.clientSecret) : undefined,
+      skipStreamProbe: false,
+      source: 'donated',
+    });
+
+    if (!result.ok) {
+      return reply.code(400).send({ ok: false, error: result.error || 'Tidal verification failed' });
+    }
+
+    const summary = await tidalPool.getPublicSummary();
+    return reply.send({
+      ok: true,
+      message: 'Verified & added to the live Direct Tidal (Hi-Res & Dolby Atmos) pool. Thank you!',
+      account: result.account,
+      summary,
+    });
+  }
+);
+
+// Admin: Manage Direct Tidal Account Pool
+app.get('/api/admin/tidal-accounts', async (request, reply) => {
+  if (!requireAdminAuth(request, reply)) return;
+  const data = await tidalPool.listAdminAccounts();
+  return reply.header('Cache-Control', 'no-store, max-age=0').send({
+    ok: true,
+    ...data,
+    countries: TIDAL_COUNTRIES,
+  });
+});
+
+app.post<{ Body?: Partial<TidalAccountInput> }>(
+  '/api/admin/tidal-accounts',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const body = request.body ?? {};
+    const result = await tidalPool.verifyAndAddAccount({
+      countryCode: body.countryCode,
+      userId: body.userId,
+      token: body.token ? String(body.token) : undefined,
+      refreshToken: body.refreshToken ? String(body.refreshToken) : undefined,
+      accessToken: body.accessToken ? String(body.accessToken) : undefined,
+      clientId: body.clientId ? String(body.clientId) : undefined,
+      clientSecret: body.clientSecret ? String(body.clientSecret) : undefined,
+      skipStreamProbe: body.skipStreamProbe === true,
+      source: 'admin',
+    });
+
+    if (!result.ok) {
+      return reply.code(400).send({ ok: false, error: result.error || 'Tidal account verification failed' });
+    }
+    return reply.send({ ok: true, account: result.account, verification: result.verification });
+  }
+);
+
+app.post<{ Params: { id: string } }>(
+  '/api/admin/tidal-accounts/:id/check',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const account = await tidalPool.checkAccountHealth(request.params.id);
+    if (!account) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, account });
+  }
+);
+
+app.post('/api/admin/tidal-accounts/check-all', async (request, reply) => {
+  if (!requireAdminAuth(request, reply)) return;
+  const accounts = await tidalPool.checkAllHealth();
+  return reply.send({ ok: true, accounts, summary: tidalPool.getPublicSummarySync() });
+});
+
+app.post<{ Params: { id: string }; Body?: { enabled?: boolean } }>(
+  '/api/admin/tidal-accounts/:id/toggle',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const account = await tidalPool.setAccountEnabled(request.params.id, request.body?.enabled !== false);
+    if (!account) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, account });
+  }
+);
+
+app.delete<{ Params: { id: string } }>(
+  '/api/admin/tidal-accounts/:id',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const removed = await tidalPool.removeAccount(request.params.id);
+    if (!removed) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, id: request.params.id });
+  }
+);
+
 // Register master racing manifest
 registerAddon('', racingEngine, manifests.root);
 
 // Register dedicated per-provider manifests
 registerAddon('/p/qobuz', createSourceProvider(config, 'qobuz'), {
   id: 'com.bitchord.qobuz.direct',
-  name: 'ReZenOnance Direct Qobuz',
+  name: 'ReZen · Direct Qobuz',
+  version: '1.0.0',
+});
+registerAddon('/p/tidal', createSourceProvider(config, 'tidal'), {
+  id: 'com.bitchord.qobuz.tidal',
+  name: 'ReZen · Direct Tidal (Dolby Atmos)',
   version: '1.0.0',
 });
 registerAddon('/p/arcod', createSourceProvider(config, 'arcod'), {
   id: 'com.bitchord.qobuz.arcod',
-  name: 'ReZenOnance Arcod Lossless Core',
+  name: 'ReZen · Arcod Lossless Core',
   version: '1.0.0',
 });
 registerAddon('/p/monochrome', createSourceProvider(config, 'monochrome'), {
   id: 'com.bitchord.qobuz.monochrome',
-  name: 'ReZenOnance Monochrome Lossless Core',
+  name: 'ReZen · Monochrome Lossless Core',
   version: '1.0.0',
 });
 registerAddon('/p/instable', createSourceProvider(config, 'instable'), manifests.instable);
@@ -835,6 +958,7 @@ registerAddon('/f', createSourceProvider(config, 'instable'), manifests.instable
 function normalizeSearchScope(prefix: string): string {
   if (prefix === '/u/:userSlug' || prefix === '') return 'racing';
   if (prefix === '/p/qobuz') return 'qobuz';
+  if (prefix === '/p/tidal') return 'tidal';
   if (prefix === '/p/arcod' || prefix === '/p/instable' || prefix === '/f') return 'arcod';
   if (prefix === '/p/monochrome' || prefix === '/c') return 'monochrome';
   return prefix;
@@ -846,9 +970,19 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
 
   app.get(route('/manifest.json'), async (_request, reply) => reply.header('Cache-Control', 'public, max-age=3600, s-maxage=86400').send({
     ...manifest, resources: ['search', 'stream'], allowDownloads: 0,
-    settings: [{ key: 'quality', type: 'select', default: 'lossless', options: [
-      { label: 'Lossless', value: 'lossless' }, { label: 'High', value: 'high' }, { label: 'Low', value: 'low' },
-    ] }],
+    settings: [
+      { key: 'quality', type: 'select', default: 'lossless', options: [
+        { label: 'Lossless / Hi-Res', value: 'lossless' },
+        { label: 'Dolby Atmos', value: 'dolby_atmos' },
+        { label: 'High (320kbps)', value: 'high' },
+        { label: 'Low (96kbps)', value: 'low' },
+      ] },
+      { key: 'atmos', type: 'select', default: 'auto', options: [
+        { label: 'Auto (Stereo + Atmos Badge)', value: 'auto' },
+        { label: 'Prefer / Force Dolby Atmos', value: 'only' },
+        { label: 'Stereo Only (Disable Atmos)', value: 'off' },
+      ] },
+    ],
   }));
 
   app.get<{ Querystring: { q?: string; quality?: string; atmos?: string } }>(route('/search'), async (request, reply) => {
@@ -898,7 +1032,7 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
     const upstreamId = upstreamIdFromPublicId(id, config.idSecret);
     if (!upstreamId) throw notFound('track not available');
 
-    const canonicalKey = buildCanonicalKey(upstreamId, prefix, quality);
+    const canonicalKey = buildCanonicalKey(upstreamId, prefix, quality, atmos);
     const bareKey = bareCanonicalKey(upstreamId, prefix);
     const providerSlug = resolveProviderSlug(upstreamId, prefix);
 
@@ -967,7 +1101,7 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
     const upstreamId = upstreamIdFromPublicId(id, config.idSecret);
     if (!upstreamId) throw notFound('track not available');
 
-    const canonicalKey = buildCanonicalKey(upstreamId, prefix, quality);
+    const canonicalKey = buildCanonicalKey(upstreamId, prefix, quality, atmos);
     const bareKey = bareCanonicalKey(upstreamId, prefix);
     const providerSlug = resolveProviderSlug(upstreamId, prefix);
 
@@ -1058,7 +1192,12 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
       }
 
       reply.code(upstreamRes.status);
-      const contentType = stream.format === 'flac' ? 'audio/flac' : (upstreamRes.headers.get('content-type') || 'audio/flac');
+      const contentType =
+        stream.format === 'flac'
+          ? 'audio/flac'
+          : stream.format === 'eac3' || stream.format === 'ac4' || stream.format === 'aac'
+            ? 'audio/mp4'
+            : (upstreamRes.headers.get('content-type') || 'audio/flac');
       reply.header('Content-Type', contentType);
       reply.header('Accept-Ranges', 'bytes');
       reply.header('Access-Control-Allow-Origin', '*');
@@ -1084,8 +1223,9 @@ app.setErrorHandler((error, _request, reply) => {
 
 function parseQuality(value?: string): Quality {
   const normalized = (value ?? 'LOSSLESS').toUpperCase();
-  if (normalized === 'LOSSLESS' || normalized === 'HIGH' || normalized === 'LOW') return normalized;
-  throw badRequest('quality must be LOSSLESS, HIGH, or LOW');
+  if (normalized === 'ATMOS' || normalized === 'DOLBY_ATMOS' || normalized === 'DOLBY') return 'DOLBY_ATMOS';
+  if (normalized === 'LOSSLESS' || normalized === 'DOLBY_ATMOS' || normalized === 'HIGH' || normalized === 'LOW') return normalized;
+  throw badRequest('quality must be LOSSLESS, DOLBY_ATMOS, HIGH, or LOW');
 }
 
 const isDirectRun = process.argv[1] ? path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) : false;

@@ -74,7 +74,7 @@
             <em>zero wait time</em>
           </h1>
           <p class="view__sub">
-            Parallel cluster racing across Direct Qobuz Pool, Arcod, and Monochrome, real-time 30-day shared community caching on every stream, and a studio-grade Web Audio player.
+            Parallel cluster racing across Direct Qobuz Pool, Direct Tidal (Hi-Res &amp; Dolby Atmos), Arcod, and Monochrome, real-time 30-day shared community caching on every stream, and a studio-grade Web Audio player.
           </p>
           <div class="hero-ctas">
             <a href="/player" class="btn btn--solid">
@@ -85,8 +85,8 @@
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               Copy Universal Link
             </button>
-            <button class="btn btn--plain" onclick="switchView('donate')">
-              Donate Qobuz Account
+            <button class="btn btn--plain" onclick="switchView('donate', 'tidal')">
+              Donate Qobuz / Tidal
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
             </button>
           </div>
@@ -103,9 +103,9 @@
 
           <div class="hero-card__body">
             <span class="pill" id="hero-backend-pill">Syncing cluster state…</span>
-            <h2 class="hero-card__title">ReZenOnance Universal</h2>
+            <h2 class="hero-card__title">ReZen Universal</h2>
             <p class="hero-card__desc" id="hero-telemetry-line">
-              Direct Qobuz Pool, Arcod &amp; Monochrome upstreams ready · 30-day real-time canonical cache active across Master &amp; Split endpoints.
+              Direct Qobuz Pool, Direct Tidal (Hi-Res &amp; Dolby Atmos), Arcod &amp; Monochrome upstreams ready · 30-day real-time canonical cache active.
             </p>
             <div class="hero-card__meta">
               <span id="hero-stat-cached">0 cached streams</span> · <span id="hero-stat-hits">0 shared hits</span>
@@ -176,7 +176,25 @@
             <div class="endpoint-actions">
               <button class="btn btn--solid btn--sm" onclick="copySplitLink('/p/qobuz/manifest.json', 'Direct Qobuz Link')">Copy Direct Qobuz Link</button>
               <button class="btn btn--ghost btn--sm" onclick="openBitChord('qobuz')">Install in BitChord</button>
-              <button class="btn btn--plain btn--sm" onclick="switchView('donate')">Donate Token</button>
+              <button class="btn btn--plain btn--sm" onclick="switchView('donate', 'qobuz')">Donate Qobuz</button>
+            </div>
+          </article>
+
+          <!-- Direct Tidal + Dolby Atmos Split Link -->
+          <article class="endpoint-card endpoint-card--featured">
+            <div class="endpoint-card__top">
+              <span class="pill">Tidal · Dolby Atmos</span>
+              <span class="endpoint-tag" id="badge-tidal">Pool Syncing…</span>
+            </div>
+            <h3 class="endpoint-card__title">Direct Tidal Pool</h3>
+            <p class="endpoint-card__desc">Dedicated Tidal OAuth pool serving 24-bit Hi-Res FLAC and Dolby Atmos spatial (<code>eac3</code>) streams with automatic region rotation.</p>
+            <div class="endpoint-url">
+              <code id="tidal-url-text">/p/tidal/manifest.json</code>
+            </div>
+            <div class="endpoint-actions">
+              <button class="btn btn--solid btn--sm" onclick="copySplitLink('/p/tidal/manifest.json', 'Tidal Split Link')">Copy Tidal Split Link</button>
+              <button class="btn btn--ghost btn--sm" onclick="openBitChord('tidal')">Install in BitChord</button>
+              <button class="btn btn--plain btn--sm" onclick="switchView('donate', 'tidal')">Donate Tidal</button>
             </div>
           </article>
 
@@ -251,8 +269,14 @@
           <select id="portal-route-select" class="portal-select" aria-label="Search route">
             <option value="">Master Engine (/)</option>
             <option value="/p/qobuz">Direct Qobuz (/p/qobuz)</option>
+            <option value="/p/tidal">Direct Tidal · Atmos (/p/tidal)</option>
             <option value="/p/arcod">Arcod Split (/p/arcod)</option>
             <option value="/p/monochrome">Monochrome Split (/p/monochrome)</option>
+          </select>
+          <select id="portal-quality-select" class="portal-select" aria-label="Audio format">
+            <option value="LOSSLESS">Hi-Res / FLAC</option>
+            <option value="DOLBY_ATMOS">Dolby Atmos</option>
+            <option value="HIGH">High 320k</option>
           </select>
           <button class="btn btn--solid btn--sm" id="portal-search-btn" onclick="runPortalSearch()">Search</button>
         </div>
@@ -336,18 +360,23 @@
         </div>
       </section>
 
-      <!-- DONATE QOBUZ ACCOUNT SECTION -->
+      <!-- DONATE ACCOUNT POOLS SECTION (QOBUZ & TIDAL) -->
       <section class="portal-section" data-section="donate">
         <div class="section__head">
           <div>
-            <h2 class="section__title">Donate a Qobuz Account</h2>
-            <p class="section__sub">Keep the Direct Qobuz streaming pool fast and resilient against rate limits. Every submission is live-tested before joining the pool and tokens stay strictly server-side.</p>
+            <h2 class="section__title">Donate Streaming Accounts</h2>
+            <p class="section__sub">Keep the Direct Qobuz &amp; Direct Tidal (Hi-Res + Dolby Atmos) pools fast and resilient against rate limits. Submissions are verified live and tokens remain strictly server-side.</p>
           </div>
           <div class="section__tools">
-            <span class="status-pill" id="donate-pool-stats">Checking Direct Qobuz pool…</span>
+            <div class="donate-service-tabs" role="tablist" aria-label="Account donation provider">
+              <button class="donate-tab-btn is-active" data-donate-tab="qobuz" onclick="switchDonateService('qobuz')">Donate Qobuz</button>
+              <button class="donate-tab-btn" data-donate-tab="tidal" onclick="switchDonateService('tidal')">Donate Tidal · Dolby Atmos</button>
+            </div>
+            <span class="status-pill" id="donate-pool-stats">Checking pools…</span>
           </div>
         </div>
 
+        <div id="donate-panel-qobuz">
         <div class="donate-grid">
           <article class="panel-box">
             <div class="panel-box__head">
@@ -388,7 +417,7 @@
 
           <article class="panel-box">
             <div class="panel-box__head">
-              <h3>Verify &amp; Donate Credentials</h3>
+              <h3>Verify &amp; Donate Qobuz Credentials</h3>
               <span class="panel-box__sub">Only paid streamable accounts accepted</span>
             </div>
             <form class="donate-form" id="donate-qobuz-form" onsubmit="submitDonateAccount(event)">
@@ -429,10 +458,100 @@
                 <input id="donate-token" type="password" class="portal-input" placeholder="Paste Qobuz user_auth_token..." required />
               </div>
 
-              <button type="submit" class="btn btn--solid" id="btn-donate-submit">Verify &amp; Add to Pool</button>
+              <button type="submit" class="btn btn--solid" id="btn-donate-submit">Verify &amp; Add Qobuz Account</button>
             </form>
             <div class="feedback-banner" id="donate-feedback" hidden></div>
           </article>
+        </div>
+        </div>
+
+        <div id="donate-panel-tidal" hidden>
+        <div class="donate-grid">
+          <article class="panel-box">
+            <div class="panel-box__head">
+              <h3>How to Collect Tidal Credentials</h3>
+              <span class="panel-box__sub">OAuth Refresh / Bearer &amp; Dolby Atmos</span>
+            </div>
+            <div class="steps-list">
+              <div class="step-card">
+                <span class="step-card__num">01</span>
+                <div>
+                  <strong>Authenticate a Tidal Session</strong>
+                  <p>Sign into an active Tidal HiFi / Premium account using <code>tiddl auth login</code>, <code>tidal-dl-ng</code>, or open <code>listen.tidal.com</code> in Chrome/Edge.</p>
+                </div>
+              </div>
+              <div class="step-card">
+                <span class="step-card__num">02</span>
+                <div>
+                  <strong>Copy Refresh Token or Bearer Token</strong>
+                  <p>Grab the <code>refresh_token</code> (<code>o2_refresh</code> JWT) from <code>~/tiddl.json</code> / <code>~/.config/tidal_dl_ng/token.json</code>, OR press <code>F12 &rarr; Network</code>, filter <code>oauth2/token</code>, and copy <code>refresh_token</code> / <code>access_token</code>.</p>
+                </div>
+              </div>
+              <div class="step-card">
+                <span class="step-card__num">03</span>
+                <div>
+                  <strong>Country Code &amp; Optional Client ID / Secret</strong>
+                  <p>Select your account region (<code>NZ</code>, <code>US</code>, <code>GB</code>, etc.). <strong>User ID</strong> and standard JWT <code>cid</code> (e.g. <code>13319</code>) are auto-detected — only fill <code>client_id</code>/<code>client_secret</code> for custom Developer Portal or PKCE tokens.</p>
+                </div>
+              </div>
+              <div class="step-card">
+                <span class="step-card__num">04</span>
+                <div>
+                  <strong>Live Hi-Res &amp; Dolby Atmos Verification</strong>
+                  <p>On submit, ReZen verifies OAuth token exchange, checks <code>/subscription</code> for active Premium/Hi-Res access, and tests a live FLAC stream before enabling <code>/p/tidal</code> rotation.</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="panel-box">
+            <div class="panel-box__head">
+              <h3>Verify &amp; Donate Tidal Account</h3>
+              <span class="panel-box__sub">Hi-Res FLAC &amp; Dolby Atmos Ready</span>
+            </div>
+            <form class="donate-form" id="donate-tidal-form" onsubmit="submitDonateTidalAccount(event)">
+              <div class="donate-row-2">
+                <div class="field-group">
+                  <label class="field-label" for="donate-tidal-country">Country Code</label>
+                  <select id="donate-tidal-country" class="portal-select" style="width:100%;">
+                    <option value="NZ">NZ — New Zealand</option>
+                    <option value="US">US — United States</option>
+                    <option value="GB">GB — United Kingdom</option>
+                    <option value="AU">AU — Australia</option>
+                    <option value="CA">CA — Canada</option>
+                  </select>
+                </div>
+                <div class="field-group" id="donate-tidal-country-custom-wrap" hidden>
+                  <label class="field-label" for="donate-tidal-country-custom">Custom 2-Letter Code</label>
+                  <input id="donate-tidal-country-custom" class="portal-input" placeholder="e.g. DE" maxlength="2" style="text-transform:uppercase;" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="donate-tidal-userid">User ID (optional)</label>
+                  <input id="donate-tidal-userid" class="portal-input" placeholder="Auto-detected from token" />
+                </div>
+              </div>
+
+              <div class="donate-row-2">
+                <div class="field-group">
+                  <label class="field-label" for="donate-tidal-clientid">Client ID (optional)</label>
+                  <input id="donate-tidal-clientid" class="portal-input" placeholder="Auto-matched if left blank" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="donate-tidal-clientsecret">Client Secret (optional)</label>
+                  <input id="donate-tidal-clientsecret" type="password" class="portal-input" placeholder="Optional confidential secret" />
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="donate-tidal-token">Tidal Refresh Token or Access Token</label>
+                <input id="donate-tidal-token" type="password" class="portal-input" placeholder="Paste Tidal o2_refresh or o2_access token..." required />
+              </div>
+
+              <button type="submit" class="btn btn--solid" id="btn-donate-tidal-submit">Verify &amp; Add Tidal Account</button>
+            </form>
+            <div class="feedback-banner" id="donate-tidal-feedback" hidden></div>
+          </article>
+        </div>
         </div>
       </section>
     </main>

@@ -88,6 +88,7 @@ export function resolveProviderSlug(upstreamId: string | undefined, routePrefix:
   }
   const cleanPrefix = routePrefix.toLowerCase();
   if (cleanPrefix === '/p/qobuz') return 'qobuz';
+  if (cleanPrefix === '/p/tidal') return 'tidal';
   if (cleanPrefix === '/p/arcod' || cleanPrefix === '/p/instable' || cleanPrefix === '/f') return 'arcod';
   if (cleanPrefix === '/p/monochrome' || cleanPrefix === '/c') return 'monochrome';
   if (cleanPrefix === '/a') return 'qobuzdl';
@@ -99,19 +100,19 @@ export function resolveProviderSlug(upstreamId: string | undefined, routePrefix:
 
 /**
  * Checks whether a cached signed upstream media URL carries a short-lived expiry
- * timestamp (`etsp` on Qobuz Akamai URLs or `exp` on tokenized CDNs) that has elapsed
- * or is within 30 seconds of expiring.
+ * timestamp (`etsp` on Qobuz Akamai URLs, `Expires` on Tidal CloudFront URLs,
+ * or `exp` on tokenized CDNs) that has elapsed or is within 30 seconds of expiring.
  */
 export function isUpstreamUrlExpired(urlStr?: string): boolean {
   if (!urlStr) return true;
   try {
     const url = new URL(urlStr);
-    const etsp = url.searchParams.get('etsp');
+    const etsp = url.searchParams.get('etsp') ?? url.searchParams.get('Expires');
     if (etsp && /^\d+$/.test(etsp)) {
       const expSec = Number(etsp);
       if (expSec > 1_000_000_000 && Date.now() / 1000 > expSec - 30) return true;
     }
-    const token = url.searchParams.get('__token__');
+    const token = url.searchParams.get('__token__') ?? url.searchParams.get('token');
     const expMatch = token?.match(/exp=(\d+)/);
     if (expMatch) {
       const expSec = Number(expMatch[1]);
@@ -123,11 +124,21 @@ export function isUpstreamUrlExpired(urlStr?: string): boolean {
   return false;
 }
 
-export function buildCanonicalKey(upstreamId: string | undefined, routePrefix: string, quality: Quality | string): string {
+export function buildCanonicalKey(
+  upstreamId: string | undefined,
+  routePrefix: string,
+  quality: Quality | string,
+  atmos = 'auto',
+): string {
   const provider = resolveProviderSlug(upstreamId, routePrefix);
   const raw = upstreamId ?? '';
   const bareId = raw.includes(':') ? raw.slice(raw.lastIndexOf(':') + 1) : raw;
-  return `${provider}:${bareId}:${String(quality).toUpperCase()}`;
+  const qNorm = String(quality).toUpperCase();
+  const aNorm = String(atmos || 'auto').toLowerCase();
+  const atmosSuffix = qNorm !== 'DOLBY_ATMOS' && (aNorm === 'only' || aNorm === 'dolby' || aNorm === 'prefer')
+    ? ':ATMOS'
+    : '';
+  return `${provider}:${bareId}:${qNorm}${atmosSuffix}`;
 }
 
 export function bareCanonicalKey(upstreamId: string | undefined, routePrefix: string): string {

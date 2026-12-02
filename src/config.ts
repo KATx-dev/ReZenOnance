@@ -31,6 +31,14 @@ export interface Config {
   qobuzUserAuthToken?: string;
   qobuzCountryCode?: string;
   qobuzUserId?: string;
+  tidalAccountsFilePath?: string;
+  tidalAccountsJson?: string;
+  tidalRefreshToken?: string;
+  tidalAccessToken?: string;
+  tidalClientId?: string;
+  tidalClientSecret?: string;
+  tidalCountryCode?: string;
+  tidalUserId?: string;
   googleClientId?: string;
   googleClientSecret?: string;
   discordClientId?: string;
@@ -82,6 +90,14 @@ export function loadConfig(): Config {
     qobuzUserAuthToken: process.env.QOBUZ_USER_AUTH_TOKEN || undefined,
     qobuzCountryCode: process.env.QOBUZ_COUNTRY_CODE || undefined,
     qobuzUserId: process.env.QOBUZ_USER_ID || undefined,
+    tidalAccountsFilePath: process.env.TIDAL_ACCOUNTS_FILE || undefined,
+    tidalAccountsJson: process.env.TIDAL_ACCOUNTS_JSON || undefined,
+    tidalRefreshToken: process.env.TIDAL_REFRESH_TOKEN || undefined,
+    tidalAccessToken: process.env.TIDAL_ACCESS_TOKEN || undefined,
+    tidalClientId: process.env.TIDAL_CLIENT_ID || undefined,
+    tidalClientSecret: process.env.TIDAL_CLIENT_SECRET || undefined,
+    tidalCountryCode: process.env.TIDAL_COUNTRY_CODE || undefined,
+    tidalUserId: process.env.TIDAL_USER_ID || undefined,
     googleClientId: process.env.GOOGLE_CLIENT_ID,
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
     discordClientId: process.env.DISCORD_CLIENT_ID,

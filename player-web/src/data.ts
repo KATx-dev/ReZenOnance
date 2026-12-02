@@ -36,6 +36,8 @@ export interface ApiPublicTrack {
   artworkURL?: string;
   format?: string;
   audioQuality?: string;
+  audioModes?: string[];
+  atmos?: boolean;
   provider?: string;
   hits?: number;
 }
@@ -69,6 +71,8 @@ export function registerApiTracks(apiTracks: ApiPublicTrack[]): Track[] {
       artworkURL: item.artworkURL || existing?.artworkURL,
       format: item.format || existing?.format || 'flac',
       audioQuality: item.audioQuality || existing?.audioQuality || 'LOSSLESS',
+      audioModes: item.audioModes ?? existing?.audioModes,
+      atmos: item.atmos ?? existing?.atmos,
       provider: item.provider || existing?.provider,
       lyrics: existing?.lyrics ?? [],
     };

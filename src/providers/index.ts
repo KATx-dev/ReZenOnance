@@ -9,8 +9,9 @@ import { MonochromeProvider } from './monochrome.js';
 import { RemoteAddonProvider } from './remote-addon.js';
 import { InstableProvider } from './instable.js';
 import { DirectQobuzProvider } from './direct-qobuz.js';
+import { DirectTidalProvider } from './direct-tidal.js';
 
-export type IsolatedSource = 'qobuz' | 'qobuzdl' | 'lastbabe' | 'monochrome' | 'deezer' | 'eljohnzc' | 'instable' | 'arcod';
+export type IsolatedSource = 'qobuz' | 'tidal' | 'qobuzdl' | 'lastbabe' | 'monochrome' | 'deezer' | 'eljohnzc' | 'instable' | 'arcod';
 
 export interface PublicProviderInfo {
   id: string;
@@ -31,6 +32,15 @@ export const KNOWN_PROVIDERS: PublicProviderInfo[] = [
     quality: 'LOSSLESS (Up to 192 kHz)',
     description: 'Direct signed Qobuz v0.2 account pool with auto health checks and country rotation.',
     baseUrl: 'https://www.qobuz.com',
+  },
+  {
+    id: 'tidal',
+    slug: 'tidal',
+    name: 'Direct Tidal Pool',
+    format: 'FLAC · Dolby Atmos',
+    quality: 'HI-RES FLAC & DOLBY ATMOS',
+    description: 'Direct Tidal OAuth account pool with Hi-Res lossless FLAC, Dolby Atmos E-AC-3 spatial audio, and multi-region failover.',
+    baseUrl: 'https://listen.tidal.com',
   },
   {
     id: 'arcod',
@@ -57,6 +67,7 @@ export function createProvider(config: Config): RacingProvider | QobuzProvider {
   if (config.provider === 'multi') {
     return new RacingProvider([
       { id: 'qobuz', name: 'Direct Qobuz Pool', type: 'built-in', baseUrl: 'https://www.qobuz.com', provider: new DirectQobuzProvider(config), enabled: true },
+      { id: 'tidal', name: 'Direct Tidal Pool', type: 'built-in', baseUrl: 'https://listen.tidal.com', provider: new DirectTidalProvider(config), enabled: true },
       { id: 'arcod', name: 'Arcod Lossless Source', type: 'built-in', baseUrl: config.instableBaseUrl ?? 'https://arcod.xyz', provider: new InstableProvider(config), enabled: true },
       { id: 'monochrome', name: 'Monochrome Lossless Core', type: 'built-in', baseUrl: config.monochromeBaseUrl ?? 'https://tracks.monochrome.st', provider: new MonochromeProvider(config), enabled: true },
     ]);
@@ -67,6 +78,7 @@ export function createProvider(config: Config): RacingProvider | QobuzProvider {
 
 export function createSourceProvider(config: Config, source: IsolatedSource): QobuzProvider {
   if (source === 'qobuz') return new DirectQobuzProvider(config);
+  if (source === 'tidal') return new DirectTidalProvider(config);
   if (source === 'qobuzdl') return new QobuzDlProvider({ ...config, apiBaseUrl: config.apiBaseUrl ?? 'https://qobuz-dll.foreyou.workers.dev' });
   if (source === 'monochrome') return new MonochromeProvider(config);
   if (source === 'deezer') return new RemoteAddonProvider(config);

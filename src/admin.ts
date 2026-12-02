@@ -4,6 +4,7 @@ import type { AddonDatabase } from './db.js';
 import type { RacingProvider, DynamicSource } from './providers/racing.js';
 import { RemoteAddonProvider } from './providers/remote-addon.js';
 import { QOBUZ_COUNTRIES } from './qobuz-pool.js';
+import { TIDAL_COUNTRIES } from './tidal-pool.js';
 
 export function generateAdminToken(config: Config): string {
   return createHmac('sha256', config.idSecret)
@@ -134,6 +135,9 @@ export async function benchmarkAndVerifyAddon(rawUrl: string, config: Config): P
 
 export function renderAdminHtml(): string {
   const countryOptionsHtml = QOBUZ_COUNTRIES
+    .map(c => `<option value="${c.code}">${c.code} &mdash; ${c.name}</option>`)
+    .join('');
+  const tidalCountryOptionsHtml = TIDAL_COUNTRIES
     .map(c => `<option value="${c.code}">${c.code} &mdash; ${c.name}</option>`)
     .join('');
 
@@ -494,6 +498,11 @@ export function renderAdminHtml(): string {
         <span class="stat-sub" id="stat-qobuz-countries">No accounts probed yet</span>
       </div>
       <div class="stat-card">
+        <div class="stat-label">Direct Tidal Pool</div>
+        <div class="stat-value" id="stat-tidal-pool">-</div>
+        <span class="stat-sub" id="stat-tidal-countries">No accounts probed yet</span>
+      </div>
+      <div class="stat-card">
         <div class="stat-label">Community Cache (30d)</div>
         <div class="stat-value" id="stat-cache-summary">-</div>
         <span class="stat-sub" id="stat-cache-backend">Checking persistence...</span>
@@ -523,6 +532,7 @@ export function renderAdminHtml(): string {
     <div class="tabs" role="tablist">
       <button class="tab-btn active" id="tab-btn-providers" onclick="switchTab('providers')">Providers Pool</button>
       <button class="tab-btn" id="tab-btn-qobuz" onclick="switchTab('qobuz')">Qobuz Accounts</button>
+      <button class="tab-btn" id="tab-btn-tidal" onclick="switchTab('tidal')">Tidal Accounts</button>
       <button class="tab-btn" id="tab-btn-addons" onclick="switchTab('addons')">User Addon Links</button>
       <button class="tab-btn" id="tab-btn-import" onclick="switchTab('import')">Benchmark Importer</button>
     </div>
@@ -638,7 +648,115 @@ export function renderAdminHtml(): string {
       </div>
     </section>
 
-    <!-- Tab 3: User Addons -->
+    <!-- Tab 3: Tidal Account Pool (Hi-Res & Dolby Atmos) -->
+    <section id="tab-tidal" style="display:none;">
+      <div class="panel" style="margin-bottom:18px;">
+        <div class="panel-header">
+          <div>
+            <div class="panel-title">Add Direct Tidal Account (Hi-Res &amp; Dolby Atmos)</div>
+            <p class="panel-desc">Accepts OAuth <code>refresh_token</code> (<code>o2_refresh</code>) or <code>access_token</code> (<code>o2_access</code>), exchanges session tokens, checks active Premium/Hi-Res/Dolby Atmos entitlement, and validates playback.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-secondary" id="btn-tidal-check-all" onclick="checkAllTidalHealth()">Probe All Health</button>
+            <button class="btn btn-secondary" onclick="loadTidalAccounts()">Refresh List</button>
+          </div>
+        </div>
+
+        <div class="pool-strip" id="tidal-health-strip">
+          <span class="badge">Checking Tidal pool health...</span>
+        </div>
+
+        <form id="tidal-add-form" onsubmit="addTidalAccount(event)">
+          <div class="form-grid">
+            <div class="field-group">
+              <label class="field-label" for="td-country">Country Code</label>
+              <select id="td-country" class="select-field">
+                ${tidalCountryOptionsHtml}
+                <option value="CUSTOM">Other ISO code...</option>
+              </select>
+            </div>
+            <div class="field-group" id="td-country-custom-wrap" style="display:none;">
+              <label class="field-label" for="td-country-custom">Custom 2-Letter ISO</label>
+              <input id="td-country-custom" class="input-field" placeholder="e.g. NZ, SG" maxlength="2" style="text-transform:uppercase;">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="td-userid">User ID (optional — auto-detected)</label>
+              <input id="td-userid" class="input-field" placeholder="e.g. 208679059">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="td-clientid">Client ID (optional — auto-matched from JWT cid)</label>
+              <input id="td-clientid" class="input-field" placeholder="Auto-detected if standard client">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="td-clientsecret">Client Secret (optional — confidential apps)</label>
+              <input id="td-clientsecret" type="password" class="input-field" placeholder="Leave blank for public/PKCE tokens">
+            </div>
+          </div>
+          <div class="form-grid" style="grid-template-columns: minmax(0, 1fr) auto;">
+            <div class="field-group">
+              <label class="field-label" for="td-token">Tidal Refresh Token or Access Token</label>
+              <input id="td-token" type="password" class="input-field" placeholder="Paste Tidal o2_refresh or o2_access JWT token..." required>
+            </div>
+            <button type="submit" class="btn btn-primary" id="btn-td-add" style="height:42px;">Verify &amp; Add Tidal</button>
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-size:12px; color:var(--text-2); cursor:pointer;">
+            <input type="checkbox" id="td-skip-probe">
+            Allow active Premium account if local IP/client hits <code>subStatus 4005</code> stream geo-block during probe
+          </label>
+        </form>
+        <div id="tidal-add-feedback" class="feedback-box"></div>
+
+        <details style="margin-top:16px; border:1px solid var(--border); border-radius:14px; padding:12px 14px; background:rgba(255,255,255,0.025);">
+          <summary style="cursor:pointer; font-size:12.5px; font-weight:600; color:var(--text);">How to Collect Tidal Credentials (Refresh Token / Access Token)</summary>
+          <div style="margin-top:10px; display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; font-size:12px; color:var(--text-2);">
+            <div style="padding:10px; border-radius:10px; background:rgba(0,0,0,0.22); border:1px solid var(--border);">
+              <strong style="color:var(--text); display:block; margin-bottom:4px;">1. CLI / Desktop Auth</strong>
+              Run <code>tiddl auth login</code> or sign into <code>tidal-dl-ng</code> and open <code>~/tiddl.json</code> or <code>~/.config/tidal_dl_ng/token.json</code> to copy <code>refresh_token</code> / <code>token</code>.
+            </div>
+            <div style="padding:10px; border-radius:10px; background:rgba(0,0,0,0.22); border:1px solid var(--border);">
+              <strong style="color:var(--text); display:block; margin-bottom:4px;">2. Web Player DevTools</strong>
+              Open <code>listen.tidal.com</code>, press <code>F12 &rarr; Network</code>, filter <code>oauth2/token</code> or <code>playbackinfo</code>, and copy <code>refresh_token</code> or <code>Authorization: Bearer</code> token.
+            </div>
+            <div style="padding:10px; border-radius:10px; background:rgba(0,0,0,0.22); border:1px solid var(--border);">
+              <strong style="color:var(--text); display:block; margin-bottom:4px;">3. User ID &amp; Region</strong>
+              Paste only the token &amp; Country Code (e.g. <code>NZ</code>, <code>US</code>). ReZenOnance auto-extracts <code>uid</code> &amp; <code>cid</code> from the JWT and checks <code>/subscription</code>.
+            </div>
+            <div style="padding:10px; border-radius:10px; background:rgba(0,0,0,0.22); border:1px solid var(--border);">
+              <strong style="color:var(--text); display:block; margin-bottom:4px;">4. Dolby Atmos &amp; Hi-Res</strong>
+              Active Premium/Hi-Res accounts automatically unlock both <code>HI_RES_LOSSLESS</code> FLAC and <code>DOLBY_ATMOS</code> (<code>eac3</code>) streams on <code>/p/tidal</code> &amp; Master.
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <div class="panel-title">Tidal Pool Health &amp; Configured Accounts</div>
+            <p class="panel-desc">Monitor alive, rate-limited, and dead Tidal tokens across countries, including Dolby Atmos readiness &amp; expiry dates.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Health</th>
+                <th>Country</th>
+                <th>User ID &amp; Tier</th>
+                <th>Client &amp; Tokens</th>
+                <th>Stats / Last Probe</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="tidal-table-body">
+              <tr><td colspan="6" style="text-align:center; color:var(--text-3); padding:24px;">Loading Tidal pool...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: User Addons -->
     <section id="tab-addons" style="display:none;">
       <div class="panel">
         <div class="panel-header">
@@ -747,11 +865,13 @@ export function renderAdminHtml(): string {
       if (activeBtn) activeBtn.classList.add('active');
       document.getElementById('tab-providers').style.display = name === 'providers' ? 'block' : 'none';
       document.getElementById('tab-qobuz').style.display = name === 'qobuz' ? 'block' : 'none';
+      document.getElementById('tab-tidal').style.display = name === 'tidal' ? 'block' : 'none';
       document.getElementById('tab-addons').style.display = name === 'addons' ? 'block' : 'none';
       document.getElementById('tab-import').style.display = name === 'import' ? 'block' : 'none';
 
       if (name === 'providers') loadProviders();
       if (name === 'qobuz') loadQobuzAccounts();
+      if (name === 'tidal') loadTidalAccounts();
       if (name === 'addons') loadAddons();
     }
 
@@ -785,6 +905,7 @@ export function renderAdminHtml(): string {
         }
         loadCacheStats();
         loadQobuzAccounts();
+        loadTidalAccounts();
         return true;
       } catch (err) {
         return false;
@@ -814,6 +935,7 @@ export function renderAdminHtml(): string {
           loadOverview();
           loadProviders();
           loadQobuzAccounts();
+          loadTidalAccounts();
         } else {
           errEl.innerText = data.error || 'Invalid credentials';
           errEl.style.display = 'block';
@@ -1182,6 +1304,223 @@ export function renderAdminHtml(): string {
       }
     }
 
+    // Tidal Account Pool Handlers
+    function renderTidalPoolStats(summary) {
+      if (!summary) return;
+      var statVal = document.getElementById('stat-tidal-pool');
+      var statSub = document.getElementById('stat-tidal-countries');
+      var strip = document.getElementById('tidal-health-strip');
+      if (statVal) statVal.innerText = (summary.alive || 0) + ' / ' + (summary.total || 0);
+      if (statSub) {
+        statSub.innerText = summary.countries && summary.countries.length > 0
+          ? 'Regions: ' + summary.countries.join(', ') + ' (' + (summary.dolbyAtmosReady || 0) + ' Atmos ready)'
+          : 'No accounts added yet';
+      }
+      if (strip) {
+        strip.innerHTML =
+          '<span class="badge badge-active">Alive: ' + (summary.alive || 0) + '</span>' +
+          '<span class="badge badge-warn">Rate Limited: ' + (summary.rateLimited || 0) + '</span>' +
+          '<span class="badge badge-revoked">Dead / Paused: ' + (summary.dead || 0) + '</span>' +
+          '<span class="badge badge-active">Atmos Ready: ' + (summary.dolbyAtmosReady || 0) + '</span>' +
+          '<span class="badge">Regions: ' + (summary.countries && summary.countries.length ? esc(summary.countries.join(', ')) : 'None') + '</span>' +
+          '<span class="badge">Store: ' + esc(summary.persistenceBackend || 'disk+memory') + '</span>';
+      }
+    }
+
+    async function loadTidalAccounts() {
+      var tbody = document.getElementById('tidal-table-body');
+      try {
+        var res = await fetch('/api/admin/tidal-accounts', { cache: 'no-store' });
+        if (res.status === 401) return checkAuth();
+        var data = await res.json();
+        if (data.summary) renderTidalPoolStats(data.summary);
+
+        if (!tbody) return;
+        if (!data.accounts || data.accounts.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--text-3); padding:24px;">Tidal pool is empty. Verify &amp; add a Tidal account above.</td></tr>';
+          return;
+        }
+
+        tbody.innerHTML = data.accounts.map(function(acc) {
+          var badge = acc.status === 'alive' && acc.enabled
+            ? '<span class="badge badge-active">ALIVE</span>'
+            : acc.status === 'rate_limited'
+              ? '<span class="badge badge-warn">RATE LIMITED</span>'
+              : !acc.enabled
+                ? '<span class="badge badge-disabled">PAUSED</span>'
+                : '<span class="badge badge-revoked">DEAD</span>';
+
+          var atmosBadge = acc.supportsDolbyAtmos ? '<span class="badge badge-active" style="margin-left:4px;">ATMOS</span>' : '';
+          var validLine = acc.validUntil ? '<br><span style="font-size:11px; color:var(--text-3);">Valid until: ' + esc(String(acc.validUntil).slice(0, 10)) + '</span>' : '';
+          var latencyTxt = typeof acc.lastLatencyMs === 'number' ? acc.lastLatencyMs + 'ms' : 'untested';
+          var checkAgo = acc.lastCheckedAt ? new Date(acc.lastCheckedAt).toLocaleString() : 'Never';
+          var errLine = acc.lastError ? '<div style="font-size:11px; color:var(--rose); margin-top:2px;">' + esc(acc.lastError) + '</div>' : '';
+
+          return '<tr>' +
+            '<td>' + badge + '</td>' +
+            '<td><span class="badge">' + esc(acc.countryCode) + '</span></td>' +
+            '<td><strong>' + esc(acc.userId) + '</strong>' + atmosBadge + '<br><span style="font-size:11px; color:var(--text-3);">' + esc(acc.subscriptionLabel) + ' &middot; ' + esc(acc.source) + '</span>' + validLine + '</td>' +
+            '<td><span class="url-chip">cid: ' + esc(acc.clientId || 'auto') + '</span><br><span style="font-size:11px; color:var(--text-3); font-family:monospace;">rt: ' + esc(acc.refreshTokenPreview) + '</span></td>' +
+            '<td><span>' + acc.successCount + ' ok / ' + acc.failureCount + ' fail &middot; ' + esc(latencyTxt) + '</span><br><span style="font-size:11px; color:var(--text-3);">Checked: ' + esc(checkAgo) + '</span>' + errLine + '</td>' +
+            '<td><div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">' +
+              '<button class="btn btn-secondary btn-sm" data-td-probe="' + esc(acc.id) + '">Probe</button>' +
+              '<button class="btn btn-secondary btn-sm" data-td-toggle="' + esc(acc.id) + '" data-td-enabled="' + (!acc.enabled ? '1' : '0') + '">' + (acc.enabled ? 'Pause' : 'Enable') + '</button>' +
+              '<button class="btn btn-danger btn-sm" data-td-del="' + esc(acc.id) + '">Remove</button>' +
+            '</div></td>' +
+          '</tr>';
+        }).join('');
+
+        tbody.querySelectorAll('[data-td-probe]').forEach(function(btn) {
+          btn.addEventListener('click', function() { checkTidalAccount(btn.getAttribute('data-td-probe'), btn); });
+        });
+        tbody.querySelectorAll('[data-td-toggle]').forEach(function(btn) {
+          btn.addEventListener('click', function() { toggleTidalAccount(btn.getAttribute('data-td-toggle'), btn.getAttribute('data-td-enabled') === '1'); });
+        });
+        tbody.querySelectorAll('[data-td-del]').forEach(function(btn) {
+          btn.addEventListener('click', function() { removeTidalAccount(btn.getAttribute('data-td-del')); });
+        });
+      } catch (err) {
+        if (tbody) tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--rose); padding:24px;">Error loading Tidal pool: ' + esc(err.message) + '</td></tr>';
+      }
+    }
+
+    async function addTidalAccount(e) {
+      e.preventDefault();
+      var countrySel = document.getElementById('td-country').value;
+      var countryCustom = document.getElementById('td-country-custom').value.trim().toUpperCase();
+      var countryCode = countrySel === 'CUSTOM' ? countryCustom : countrySel;
+      var userId = document.getElementById('td-userid').value.trim();
+      var clientId = document.getElementById('td-clientid').value.trim();
+      var clientSecret = document.getElementById('td-clientsecret').value.trim();
+      var token = document.getElementById('td-token').value.trim();
+      var skipStreamProbe = Boolean(document.getElementById('td-skip-probe')?.checked);
+      var btn = document.getElementById('btn-td-add');
+      var fb = document.getElementById('tidal-add-feedback');
+
+      btn.disabled = true;
+      btn.innerText = 'Verifying live on Tidal...';
+      fb.style.display = 'block';
+      fb.style.background = 'rgba(255, 255, 255, 0.06)';
+      fb.style.color = 'var(--text-2)';
+      fb.style.border = '1px solid var(--border)';
+      fb.innerText = 'Exchanging Tidal OAuth token & verifying Premium / Hi-Res / Dolby Atmos subscription...';
+
+      try {
+        var res = await fetch('/api/admin/tidal-accounts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            countryCode: countryCode,
+            userId: userId,
+            clientId: clientId,
+            clientSecret: clientSecret,
+            token: token,
+            skipStreamProbe: skipStreamProbe
+          })
+        });
+        var data = await res.json();
+        if (res.ok && data.ok) {
+          fb.style.background = 'var(--emerald-dim)';
+          fb.style.color = 'var(--emerald)';
+          fb.style.border = '1px solid rgba(52, 211, 153, 0.35)';
+          fb.innerHTML = '<strong>Tidal Account Verified &amp; Added!</strong> &mdash; Country: ' + esc(data.account.countryCode) +
+            ', User ID: ' + esc(data.account.userId) +
+            ', Tier: ' + esc(data.account.subscriptionLabel) +
+            ', Atmos Ready: ' + (data.account.supportsDolbyAtmos ? 'YES' : 'NO') +
+            ', Latency: ' + esc((data.account.lastLatencyMs || 0) + 'ms');
+          document.getElementById('td-token').value = '';
+          document.getElementById('td-clientsecret').value = '';
+          document.getElementById('td-userid').value = '';
+          showToast('Tidal account verified & added');
+          loadTidalAccounts();
+        } else {
+          fb.style.background = 'var(--rose-dim)';
+          fb.style.color = 'var(--rose)';
+          fb.style.border = '1px solid rgba(251, 113, 133, 0.35)';
+          fb.innerHTML = '<strong>Verification Failed:</strong> ' + esc(data.error || 'Rejected by Tidal');
+        }
+      } catch (err) {
+        fb.style.background = 'var(--rose-dim)';
+        fb.style.color = 'var(--rose)';
+        fb.innerHTML = '<strong>Network Error:</strong> ' + esc(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.innerText = 'Verify & Add Tidal';
+      }
+    }
+
+    async function checkTidalAccount(id, btn) {
+      if (btn) { btn.disabled = true; btn.innerText = 'Probing...'; }
+      try {
+        var res = await fetch('/api/admin/tidal-accounts/' + encodeURIComponent(id) + '/check', { method: 'POST' });
+        var data = await res.json();
+        if (res.ok && data.ok) {
+          showToast('Tidal Status: ' + data.account.status.toUpperCase());
+          loadTidalAccounts();
+        } else {
+          showToast(data.error || 'Probe failed', true);
+        }
+      } catch (err) {
+        showToast('Probe error: ' + err.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerText = 'Probe'; }
+      }
+    }
+
+    async function checkAllTidalHealth() {
+      var btn = document.getElementById('btn-tidal-check-all');
+      if (btn) { btn.disabled = true; btn.innerText = 'Probing all accounts...'; }
+      try {
+        var res = await fetch('/api/admin/tidal-accounts/check-all', { method: 'POST' });
+        var data = await res.json();
+        if (res.ok && data.ok) {
+          showToast('All Tidal pool accounts probed');
+          loadTidalAccounts();
+        } else {
+          showToast('Health check failed', true);
+        }
+      } catch (err) {
+        showToast('Error: ' + err.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerText = 'Probe All Health'; }
+      }
+    }
+
+    async function toggleTidalAccount(id, enabled) {
+      try {
+        var res = await fetch('/api/admin/tidal-accounts/' + encodeURIComponent(id) + '/toggle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: enabled })
+        });
+        var data = await res.json();
+        if (res.ok && data.ok) {
+          showToast(enabled ? 'Tidal account enabled in pool' : 'Tidal account paused');
+          loadTidalAccounts();
+        } else {
+          showToast('Toggle failed', true);
+        }
+      } catch (err) {
+        showToast('Error: ' + err.message, true);
+      }
+    }
+
+    async function removeTidalAccount(id) {
+      if (!confirm('Permanently remove this Tidal account from the pool?')) return;
+      try {
+        var res = await fetch('/api/admin/tidal-accounts/' + encodeURIComponent(id), { method: 'DELETE' });
+        var data = await res.json();
+        if (res.ok && data.ok) {
+          showToast('Tidal account removed from pool');
+          loadTidalAccounts();
+        } else {
+          showToast(data.error || 'Remove failed', true);
+        }
+      } catch (err) {
+        showToast('Error: ' + err.message, true);
+      }
+    }
+
     // Importer & User Addons
     async function importAddonCandidate() {
       var input = document.getElementById('import-url-input');
@@ -1304,6 +1643,13 @@ export function renderAdminHtml(): string {
       if (sel) {
         sel.addEventListener('change', function() {
           document.getElementById('qb-country-custom-wrap').style.display = sel.value === 'CUSTOM' ? 'flex' : 'none';
+        });
+      }
+
+      var tdSel = document.getElementById('td-country');
+      if (tdSel) {
+        tdSel.addEventListener('change', function() {
+          document.getElementById('td-country-custom-wrap').style.display = tdSel.value === 'CUSTOM' ? 'flex' : 'none';
         });
       }
 

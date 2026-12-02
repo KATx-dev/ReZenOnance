@@ -1310,6 +1310,39 @@ select {
   color: #fb7185;
 }
 
+.donate-service-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.donate-tab-btn {
+  padding: 6px 14px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms var(--ease), color 140ms var(--ease);
+}
+
+.donate-tab-btn.is-active {
+  background: #fff;
+  color: #08080e;
+}
+
+.tag-atmos {
+  background: linear-gradient(135deg, hsla(var(--stage-h1), 90%, 62%, 0.25), hsla(var(--stage-h2), 85%, 56%, 0.25));
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+
 @media (max-width: 640px) {
   .portal-shell { padding: 12px 14px 100px; }
   .audition-bar { grid-template-columns: 1fr; }

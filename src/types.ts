@@ -1,4 +1,4 @@
-export type Quality = 'LOSSLESS' | 'HIGH' | 'LOW';
+export type Quality = 'LOSSLESS' | 'DOLBY_ATMOS' | 'HIGH' | 'LOW';
 
 export interface QobuzTrack {
   upstreamId: string;
