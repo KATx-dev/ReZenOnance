@@ -107,12 +107,20 @@ export function PlayerBar() {
 
       <div className="player__right">
         <button
-          className="icon-btn"
+          className="icon-btn player__fs player__fs-btn"
           onClick={() => dispatch({ type: 'SET_FULLSCREEN', mode: 'player' })}
           aria-label="Open fullscreen player"
           title="Fullscreen player (F)"
         >
           <Icon name="expand" size={17} />
+        </button>
+        <button
+          className="icon-btn player__fs player__fs-lyrics"
+          onClick={() => dispatch({ type: 'SET_FULLSCREEN', mode: 'lyrics' })}
+          aria-label="Open fullscreen lyrics"
+          title="Fullscreen lyrics (Shift+F)"
+        >
+          <Icon name="lyrics" size={17} />
         </button>
         <button
           className={`icon-btn ${state.panel === 'eq' ? 'is-active' : ''}`.trim()}

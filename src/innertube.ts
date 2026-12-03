@@ -2,8 +2,10 @@
  * InnerTubeX — extended InnerTube client for YouTube Music.
  *
  * Provides search across music.youtube.com (WEB_REMIX) and audio stream
- * resolution through the iOS player client, whose adaptive formats expose
- * direct googlevideo URLs (no signature cipher / PoToken negotiation).
+ * resolution through the VISIONOS player client, whose adaptive formats expose
+ * direct googlevideo URLs that still serve the whole file (the iOS/ANDROID_VR
+ * URLs are cut off after ~1 MB without a GVS PoToken). VISIONOS requires a
+ * visitorData id, which is cached from any InnerTube response.
  *
  * Streams are always proxied through the addon `/stream/:id/audio` route so the
  * browser never has to talk to googlevideo directly.
@@ -18,6 +20,12 @@ const SEARCH_CLIENT = {
 };
 
 const PLAYER_CLIENTS = [
+  {
+    clientName: 'VISIONOS',
+    clientVersion: '1.02.4',
+    hl: 'en',
+    gl: 'US',
+  },
   {
     clientName: 'IOS',
     clientVersion: '20.10.4',
@@ -52,8 +60,14 @@ const PLAYER_CLIENTS = [
 ] as const;
 
 const IOS_USER_AGENT = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
+const VISIONOS_USER_AGENT =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
 const SEARCH_TIMEOUT_MS = 9000;
 const PLAYER_TIMEOUT_MS = 12000;
+
+/** visitorData is per-IP and required by the VISIONOS player client. */
+let visitorData: string | undefined;
+let visitorPending: Promise<string | undefined> | null = null;
 
 export const YOUTUBE_UPSTREAM_PREFIX = 'yt:';
 
@@ -185,13 +199,14 @@ async function postInnerTube(
   authenticatedToken?: string,
 ): Promise<any> {
   const isPlayer = endpoint === 'player';
+  const clientName = (body?.context as any)?.client?.clientName;
   const base = isPlayer ? 'https://www.youtube.com/youtubei/v1/' : 'https://music.youtube.com/youtubei/v1/';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      'User-Agent': IOS_USER_AGENT,
+      'User-Agent': clientName === 'VISIONOS' ? VISIONOS_USER_AGENT : IOS_USER_AGENT,
       Origin: isPlayer ? 'https://www.youtube.com' : 'https://music.youtube.com',
       Referer: isPlayer ? 'https://www.youtube.com/' : 'https://music.youtube.com/',
     };
@@ -199,6 +214,7 @@ async function postInnerTube(
       headers['X-YouTube-Client-Name'] = '67';
       headers['X-YouTube-Client-Version'] = SEARCH_CLIENT.clientVersion;
     }
+    if (visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
     if (authenticatedToken) headers.Authorization = `Bearer ${authenticatedToken}`;
 
     const res = await fetch(`${base}${endpoint}?prettyPrint=false`, {
@@ -208,7 +224,10 @@ async function postInnerTube(
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(`InnerTube ${endpoint} HTTP ${res.status}`);
-    return (await res.json()) as any;
+    const payload = (await res.json()) as any;
+    const nextVisitor = payload?.responseContext?.visitorData;
+    if (typeof nextVisitor === 'string' && nextVisitor) visitorData = nextVisitor;
+    return payload;
   } finally {
     clearTimeout(timer);
   }
@@ -269,18 +288,36 @@ function formatFromMime(mime: string): string {
   return 'audio';
 }
 
+async function ensureVisitorData(): Promise<string | undefined> {
+  if (visitorData) return visitorData;
+  if (!visitorPending) {
+    visitorPending = postInnerTube(
+      'search',
+      { context: { client: SEARCH_CLIENT }, query: 'music' },
+      SEARCH_TIMEOUT_MS,
+    )
+      .then(() => visitorData)
+      .catch(() => undefined)
+      .finally(() => {
+        visitorPending = null;
+      });
+  }
+  return visitorPending;
+}
+
 export async function resolveYouTubeStream(
   videoId: string,
   quality: Quality,
   accessToken?: string,
 ): Promise<QobuzStream | null> {
+  await ensureVisitorData();
   let lastError: unknown;
   for (const client of PLAYER_CLIENTS) {
     try {
       const payload = await postInnerTube(
         'player',
         {
-          context: { client },
+          context: { client: visitorData ? { ...client, visitorData } : client },
           videoId,
           contentCheckOk: true,
           racyCheckOk: true,
