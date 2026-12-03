@@ -3915,3 +3915,122 @@ kbd {
     padding-top: 18vh;
   }
 }
+
+/* ---------- YouTube Music (InnerTube cookie session) ---------- */
+.modal__card--wide {
+  max-width: 680px;
+}
+
+.yt-login__lead {
+  margin: 0 0 14px;
+  color: var(--text-soft, #b9b4c9);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.yt-login__steps {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  counter-reset: yt-step;
+}
+
+.yt-login__steps li {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-left: 34px;
+  color: var(--text-soft, #b9b4c9);
+  font-size: 13px;
+  line-height: 1.5;
+  counter-increment: yt-step;
+}
+
+.yt-login__steps li::before {
+  content: counter(yt-step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  background: rgba(255, 68, 68, 0.16);
+  border: 1px solid rgba(255, 68, 68, 0.32);
+  color: #ff8d8d;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.yt-login__steps code,
+.yt-login__steps kbd {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text, #f4f1fb);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+
+.yt-login__error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 10px 0 0;
+  color: #ff9a9a;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.yt-login__note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 14px 0 0;
+  color: var(--text-muted, #8d879e);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.field textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 96px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
+  background: rgba(12, 10, 20, 0.55);
+  color: var(--text, #f4f1fb);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.field textarea:focus {
+  outline: 2px solid rgba(255, 68, 68, 0.45);
+  outline-offset: 1px;
+}
+
+.pill--yt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(255, 68, 68, 0.14);
+  border: 1px solid rgba(255, 68, 68, 0.3);
+  color: #ffb3b3;
+}
+
+.yt-home-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 26px 0 4px;
+  color: var(--text-muted, #8d879e);
+  font-size: 12px;
+}

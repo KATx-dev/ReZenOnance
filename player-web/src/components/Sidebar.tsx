@@ -105,13 +105,13 @@ export function Sidebar({ onCreatePlaylist }: SidebarProps) {
       {!connected ? (
         <button className="yt-connect" onClick={connectYouTube}>
           <span className="yt-connect__icon">
-            <Icon name="google" size={17} />
+            <Icon name="youtube" size={17} />
           </span>
           <span className="yt-connect__text">
-            <strong>Connect YouTube</strong>
-            <small>Liked music &amp; playlists</small>
+            <strong>Connect YouTube Music</strong>
+            <small>Session cookies · InnerTube</small>
           </span>
-          <Icon name="youtube" size={18} />
+          <Icon name="forward" size={15} />
         </button>
       ) : null}
 
@@ -124,8 +124,8 @@ export function Sidebar({ onCreatePlaylist }: SidebarProps) {
               <span className="avatar">{(youtube.name ?? 'G').slice(0, 1).toUpperCase()}</span>
             )}
             <span className="sidebar__user">
-              <span>{youtube.name ?? 'Google account'}</span>
-              <small>YouTube Music · {youtube.playlists.length} playlists</small>
+              <span>{youtube.name ?? 'YouTube Music'}</span>
+              <small>InnerTube session · {youtube.playlists.length} playlists</small>
             </span>
             <button
               className="icon-btn icon-btn--tiny"
@@ -137,8 +137,8 @@ export function Sidebar({ onCreatePlaylist }: SidebarProps) {
             </button>
             <button
               className="icon-btn icon-btn--tiny"
-              aria-label="Disconnect Google account"
-              title="Disconnect Google"
+              aria-label="Disconnect YouTube Music"
+              title="Disconnect YouTube Music"
               onClick={() => disconnectYouTube()}
             >
               <Icon name="logout" size={15} />

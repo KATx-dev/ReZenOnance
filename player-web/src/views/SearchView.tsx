@@ -5,6 +5,7 @@ import { AlbumCard, ArtistCard, PlaylistCard, Section } from '../components/Card
 import { Cover } from '../components/Cover';
 import { Icon } from '../components/Icon';
 import { TrackTable } from '../components/TrackTable';
+import { YouTubeSearchSection } from './YouTube';
 
 const browse = [
   { name: 'Daft Punk', hue: 292, hue2: 192 },
@@ -203,6 +204,8 @@ export function SearchView() {
           ) : null}
         </>
       )}
+
+      <YouTubeSearchSection query={query} />
     </div>
   );
 }

@@ -15,6 +15,8 @@ interface TrackTableProps {
   onRemove?: (trackId: string) => void;
   removeLabel?: string;
   emptyMessage?: string;
+  /** Override playback, e.g. to switch to the YouTube Music provider first. */
+  onPlay?: (index: number) => void;
 }
 
 export function TrackTable({
@@ -26,6 +28,7 @@ export function TrackTable({
   onRemove,
   removeLabel = 'Remove',
   emptyMessage = 'No tracks here yet.',
+  onPlay,
 }: TrackTableProps) {
   const { state, playContext, currentTrack } = usePlayer();
   const context = contextIds ?? trackIds;
@@ -64,6 +67,10 @@ export function TrackTable({
           showAlbum={showAlbum}
           showPlays={showPlays}
           onPlay={() => {
+            if (onPlay) {
+              onPlay(index);
+              return;
+            }
             const start = context.indexOf(id);
             playContext(context, start >= 0 ? start : 0);
           }}

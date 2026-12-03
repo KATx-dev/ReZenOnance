@@ -26,6 +26,8 @@ export function slugify(text: string): string {
 const trackMap = new Map<string, Track>();
 const albumMap = new Map<string, Album>();
 const artistMap = new Map<string, Artist>();
+/** Which addon route can resolve a track, when it is not the globally selected one. */
+const trackProviders = new Map<string, string>();
 
 export interface ApiPublicTrack {
   id: string;
@@ -42,7 +44,7 @@ export interface ApiPublicTrack {
   hits?: number;
 }
 
-export function registerApiTracks(apiTracks: ApiPublicTrack[]): Track[] {
+export function registerApiTracks(apiTracks: ApiPublicTrack[], providerRoute?: string): Track[] {
   const registered: Track[] = [];
   for (const item of apiTracks) {
     if (!item || !item.id || !item.title) continue;
@@ -77,6 +79,7 @@ export function registerApiTracks(apiTracks: ApiPublicTrack[]): Track[] {
       lyrics: existing?.lyrics ?? [],
     };
     trackMap.set(track.id, track);
+    if (providerRoute) trackProviders.set(track.id, providerRoute);
     registered.push(track);
 
     // Maintain artist index
@@ -184,6 +187,10 @@ export function getAllAlbums(): Album[] {
 
 export function getAllArtists(): Artist[] {
   return Array.from(artistMap.values());
+}
+
+export function providerRouteForTrack(id: string | null | undefined): string | undefined {
+  return id ? trackProviders.get(id) : undefined;
 }
 
 export function getTrack(id: string | null | undefined): Track | null {

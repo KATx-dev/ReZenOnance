@@ -7,11 +7,13 @@ import { PlayerBar } from './components/PlayerBar';
 import { RightPanel } from './components/RightPanel';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { YouTubeLoginModal } from './components/YouTubeLoginModal';
 import { AlbumView, ArtistView, NotFound, PlaylistView } from './views/Collections';
 import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
 import { LikedView } from './views/LikedView';
 import { SearchView } from './views/SearchView';
+import { YouTubeArtistView, YouTubeCollectionView } from './views/YouTube';
 
 function Stage() {
   const { state, currentTrack } = usePlayer();
@@ -49,6 +51,10 @@ function CurrentView() {
       return <AlbumView id={view.id} />;
     case 'artist':
       return <ArtistView id={view.id} />;
+    case 'yt-collection':
+      return <YouTubeCollectionView id={view.id} params={view.params} />;
+    case 'yt-artist':
+      return <YouTubeArtistView id={view.id} params={view.params} />;
     default:
       return <NotFound label="Page" />;
   }
@@ -161,6 +167,10 @@ export default function App() {
       <PlayerBar />
       <FullscreenPlayer />
       <CreatePlaylistModal open={modalOpen} onClose={() => setModalOpen(false)} />
+      <YouTubeLoginModal
+        open={state.youtubeModal}
+        onClose={() => dispatch({ type: 'SET_YT_MODAL', open: false })}
+      />
       {state.toast ? (
         <div className="toast" key={state.toast.id} role="status">
           {state.toast.text}

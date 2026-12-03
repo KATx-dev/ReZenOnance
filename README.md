@@ -22,8 +22,8 @@
   - **Max 2 Concurrent Devices**: Sliding 10-minute window leases prevent credential sharing while keeping desktop and mobile in sync.
   - **Max 15 Unique IPs / Day**: Anti-sybil ceiling accommodating cellular/Wi-Fi transitions.
 - **Lossless Audio & Gear Diagnostic Lab**: Browser-based Web Audio API suite that audits your DAC clock, detects lossy Bluetooth compression bottlenecks (SBC/AAC @ 256kbps), and conducts 32 Hz sub-bass, 17.5 kHz treble air, and -45 dBFS noise floor acoustic tests.
-- **InnerTubeX YouTube Music**: A dedicated `/p/ytmusic` addon route with YouTube Music search, direct-audio proxy streaming and Google-account library support.
-- **Google Library Sync**: Sign in with Google in `/player` to load your YouTube liked videos and every playlist you own, then play them through InnerTubeX.
+- **InnerTubeX YouTube Music**: A dedicated `/p/ytmusic` addon route plus cookie-authenticated YouTube Music home, artist pages, albums/playlists, liked songs and search — no Google OAuth app.
+- **YouTube Music Session**: In `/player`, paste the `Cookie` header from a signed-in music.youtube.com tab once. The server keeps it in a signed HttpOnly cookie and signs every InnerTube call with `SAPISIDHASH`, so likes, playlists, home and artists work with the account you are actually using.
 - **YouLy+ Word-Synced Lyrics**: Word-by-word karaoke lyrics from the LyricsPlus backend with automatic LRCLIB fallback and a fullscreen lyrics stage.
 - **Full Parametric AutoEQ**: Measured AutoEQ headphone/IEM profiles with preamp compensation, a live biquad editor and ParametricEQ.txt import.
 - **Fullscreen Player**: Artwork, transport controls and a fullscreen word-synced lyrics mode (F / Shift+F).
@@ -63,8 +63,13 @@ All manifests strictly declare `"allowDownloads": 0` for direct streaming compat
 | `/api/telemetry` | `GET` | Real-time upstream health status, latencies, and route availability |
 | `/p/ytmusic/manifest.json` | `GET` | YouTube Music addon manifest powered by InnerTubeX |
 | `/p/ytmusic/search?q=...` | `GET` | YouTube Music search (songs with artwork and duration) |
-| `/api/youtube/playlists` | `GET` | Google account playlists and liked-video summary (OAuth) |
-| `/api/youtube/playlists/:id` | `GET` | Signed, playable tracks for a YouTube playlist or `liked` |
+| `/api/ytmusic/session` | `POST/DELETE` | Connect or disconnect a music.youtube.com cookie session (InnerTube, no OAuth) |
+| `/api/ytmusic/status` | `GET` | Connected YouTube Music account name and avatar |
+| `/api/ytmusic/library` | `GET` | Liked Music and the account's YouTube Music playlists |
+| `/api/ytmusic/home` | `GET` | Personalised YouTube Music home shelves |
+| `/api/ytmusic/browse/:id` | `GET` | Album, playlist or Liked Music page with signed, playable tracks |
+| `/api/ytmusic/artist/:id` | `GET` | Artist page: top songs plus albums, singles and related artists |
+| `/api/ytmusic/search?q=...` | `GET` | YouTube Music songs, albums, artists and playlists |
 | `/api/lyrics?title=...&artist=...` | `GET` | YouLy+ word-synced lyrics with LRCLIB fallback |
 | `/health` | `GET` | Health check endpoint returning `{ ok: true }` |
 
@@ -132,7 +137,7 @@ MONOCHROME_BASE_URL=https://tracks.monochrome.st
 # Master Admin Key
 ADMIN_PASSWORD=ReZen#QuantumFLAC-2026!Vault
 
-# Direct OAuth Credentials (No Third-Party Dependencies)
+# Portal OAuth Credentials (optional — player YouTube Music uses session cookies, not OAuth)
 GOOGLE_CLIENT_ID=your-google-client-id.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=your-google-client-secret
 DISCORD_CLIENT_ID=your-discord-client-id
@@ -171,7 +176,8 @@ Users can copy their private addon manifest URL or scan the dynamic QR code dire
 
 ReZenOnance does not depend on external authentication services and offers three flexible options:
 1. **Instant Access (Skip Login)**: 1-click guest onboarding. Users can generate, customize, and copy personal addon URLs without signing in or providing an email address.
-2. **Direct Google OAuth**: Sign in directly with Google (`/api/auth/google/login`). Uses `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Callback: `https://<domain>/api/auth/google/callback`.
+2. **Direct Google OAuth**: Portal sign-in only (`/api/auth/google/login`). Uses `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Callback: `https://<domain>/api/auth/google/callback`.
+   The **player** does not use OAuth for YouTube Music: sign in at `music.youtube.com`, paste that session's `Cookie` request header once, and the server authenticates InnerTube with `SAPISIDHASH` (liked songs, playlists, home and artists). Cookies are kept in a signed HttpOnly server cookie and are never sent back to the browser.
 3. **Direct Discord OAuth**: Sign in directly with Discord (`/api/auth/discord/login`). Uses `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET`. Callback: `https://<domain>/api/auth/discord/callback`.
 4. **Resilient Local Storage Fallback**: If Supabase is down, paused, or unreachable, ReZenOnance automatically trips its circuit breaker and runs on autonomous in-memory storage so links, playback, and quotas never fail.
 

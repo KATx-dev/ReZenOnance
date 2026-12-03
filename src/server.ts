@@ -43,17 +43,21 @@ import {
   getDiscordAuthUrl,
   exchangeDiscordCode,
   fetchDiscordProfile,
-  GOOGLE_BASE_SCOPES,
-  YOUTUBE_READONLY_SCOPE,
 } from './auth.js';
 import { YouTubeMusicProvider } from './innertube.js';
 import { fetchLyrics, type LyricsProviderChoice } from './lyrics.js';
 import {
-  refreshGoogleAccessToken,
-  listYouTubePlaylists,
-  getLikedVideos,
-  getPlaylistItems,
-} from './youtube.js';
+  YTAuthError,
+  clearAccountCache,
+  fetchArtist,
+  fetchBrowse,
+  fetchHome,
+  fetchLibrary,
+  fetchSearchBundle,
+  getAccount,
+  parseCookieInput,
+  type YTTrackItem,
+} from './ytmusic.js';
 import { AddonDatabase } from './db.js';
 import type { QobuzProvider, Quality, PublicTrack } from './types.js';
 
@@ -228,36 +232,20 @@ function normalizeReturnPath(value?: string): string | null {
   return value.slice(0, 512);
 }
 
-const youtubeTokenCache = new Map<string, { token: string; expiresAt: number }>();
-
-async function getYouTubeAccessToken(request: any): Promise<string | null> {
-  const refreshToken = request.cookies['__rz_g_rt'];
-  if (!refreshToken || !config.googleClientId || !config.googleClientSecret) return null;
-  const cacheKey = Buffer.from(refreshToken).toString('base64url').slice(0, 40);
-  const cached = youtubeTokenCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now() + 30_000) return cached.token;
-  try {
-    const refreshed = await refreshGoogleAccessToken({
-      refreshToken,
-      clientId: config.googleClientId,
-      clientSecret: config.googleClientSecret,
-    });
-    youtubeTokenCache.set(cacheKey, {
-      token: refreshed.accessToken,
-      expiresAt: Date.now() + Math.max(60, refreshed.expiresIn) * 1000,
-    });
-    return refreshed.accessToken;
-  } catch {
-    youtubeTokenCache.delete(cacheKey);
-    return null;
-  }
+function getYouTubeMusicCookie(request: any): string | null {
+  const raw = request.cookies['__rz_yt'];
+  if (!raw) return null;
+  const unsigned = request.unsignCookie(raw);
+  return unsigned.valid && unsigned.value ? unsigned.value : null;
 }
 
+/** Sign InnerTube song rows into the same public track contract as every other provider. */
 function toYouTubePublicTracks(
-  videos: Array<{ videoId: string; title: string; artist?: string; album?: string; duration?: number; artworkURL?: string }>,
+  videos: YTTrackItem[],
   album?: string,
-  limit = 200,
-) {
+  limit = 300,
+  fallbackArtwork?: string,
+): PublicTrack[] {
   const signed: PublicTrack[] = [];
   for (const video of videos.slice(0, limit)) {
     try {
@@ -267,12 +255,12 @@ function toYouTubePublicTracks(
         artist: video.artist,
         album: video.album ?? album,
         duration: video.duration,
-        artworkURL: video.artworkURL,
+        artworkURL: video.artworkURL ?? fallbackArtwork,
         format: 'aac',
         audioQuality: 'YT MUSIC · HIGH',
       }, config.idSecret));
     } catch {
-      // Skip unusable library entries rather than failing the whole playlist.
+      // Skip unusable library entries rather than failing the whole page.
     }
   }
   return signed;
@@ -294,14 +282,13 @@ app.get('/api/auth/providers', async () => ({
   guest: true,
 }));
 
-app.get<{ Querystring: { next?: string; youtube?: string } }>('/api/auth/google/login', async (request, reply) => {
+app.get<{ Querystring: { next?: string } }>('/api/auth/google/login', async (request, reply) => {
   if (!config.googleClientId || !config.googleClientSecret) {
     return reply.redirect('/?auth_error=' + encodeURIComponent('Google OAuth is not configured on this server. Please use Instant Access or configure GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET.'));
   }
   const baseUrl = getBaseUrl(request, config);
   const redirectUri = `${baseUrl}/api/auth/google/callback`;
   const state = randomBytes(16).toString('hex');
-  const wantsYouTube = request.query.youtube !== '0';
   const next = normalizeReturnPath(request.query.next);
   reply.setCookie('__rz_oauth_state', state, {
     path: '/',
@@ -316,8 +303,6 @@ app.get<{ Querystring: { next?: string; youtube?: string } }>('/api/auth/google/
     clientId: config.googleClientId,
     redirectUri,
     state,
-    scopes: wantsYouTube ? `${GOOGLE_BASE_SCOPES} ${YOUTUBE_READONLY_SCOPE}` : GOOGLE_BASE_SCOPES,
-    offline: wantsYouTube,
   }));
 });
 
@@ -335,7 +320,7 @@ app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/ap
   const baseUrl = getBaseUrl(request, config);
   const redirectUri = `${baseUrl}/api/auth/google/callback`;
   try {
-    const { accessToken, refreshToken } = await exchangeGoogleCode({
+    const { accessToken } = await exchangeGoogleCode({
       code,
       clientId: config.googleClientId!,
       clientSecret: config.googleClientSecret!,
@@ -358,15 +343,6 @@ app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/ap
       secure: process.env.NODE_ENV === 'production',
       maxAge: 60 * 60 * 24 * 30,
     });
-    if (refreshToken) {
-      reply.setCookie('__rz_g_rt', refreshToken, {
-        path: '/',
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 60 * 60 * 24 * 30,
-      });
-    }
     const next = request.cookies['__rz_oauth_next'];
     reply.clearCookie('__rz_oauth_next', { path: '/' });
     const redirectTo = normalizeReturnPath(next) ?? '/?auth=success';
@@ -450,8 +426,6 @@ app.post('/api/auth/guest', async (_request, reply) => {
 
 app.post('/api/auth/logout', async (_request, reply) => {
   reply.clearCookie('__rz_auth_session', { path: '/' });
-  reply.clearCookie('__rz_g_rt', { path: '/' });
-  youtubeTokenCache.clear();
   return reply.send({ ok: true });
 });
 
@@ -503,61 +477,178 @@ app.get('/api/auth/me', async (request, reply) => {
   });
 });
 
-app.get('/api/youtube/status', async (request, reply) => {
-  const sessionCookie = request.cookies['__rz_auth_session'];
-  const session = sessionCookie ? verifyAuthToken(sessionCookie, config.idSecret) : null;
-  const accessToken = await getYouTubeAccessToken(request);
-  return reply.header('Cache-Control', 'private, no-store').send({
-    configured: Boolean(config.googleClientId && config.googleClientSecret),
-    connected: Boolean(accessToken),
-    user: session ? { name: session.name, email: session.email, avatar: session.avatar } : null,
-  });
-});
+/** Shape InnerTube shelves so the player can render cards + playable rows. */
+function mapYouTubeShelves(
+  shelves: Array<{ title: string; subtitle?: string; tracks: YTTrackItem[]; collections: unknown[] }>,
+) {
+  return shelves
+    .map((shelf) => ({
+      title: shelf.title,
+      subtitle: shelf.subtitle,
+      tracks: toYouTubePublicTracks(shelf.tracks, undefined, 40),
+      collections: shelf.collections,
+    }))
+    .filter((shelf) => shelf.tracks.length > 0 || shelf.collections.length > 0);
+}
 
-app.get('/api/youtube/playlists', async (request, reply) => {
-  const accessToken = await getYouTubeAccessToken(request);
-  if (!accessToken) {
-    return reply.header('Cache-Control', 'private, no-store').send({ connected: false, playlists: [] });
-  }
+function youtubeSessionCookieOptions() {
+  return {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'lax' as const,
+    secure: process.env.NODE_ENV === 'production',
+    signed: true,
+    maxAge: 60 * 60 * 24 * 30,
+  };
+}
+
+app.post<{ Body?: { cookies?: string } }>('/api/ytmusic/session', async (request, reply) => {
+  let cookie: string;
   try {
-    const playlists = await listYouTubePlaylists(accessToken);
-    return reply.header('Cache-Control', 'private, max-age=60').send({ connected: true, playlists });
+    cookie = parseCookieInput(request.body?.cookies ?? '');
   } catch (error: any) {
-    const status = typeof error?.status === 'number' ? error.status : 502;
-    return reply.code(status === 401 || status === 403 ? 401 : 502).send({
-      connected: status !== 401 && status !== 403,
-      playlists: [],
-      error: status === 401 || status === 403 ? 'YouTube access expired — sign in with Google again.' : 'YouTube library is temporarily unavailable.',
+    return reply.code(400).header('Cache-Control', 'private, no-store').send({
+      connected: false,
+      error: error?.message || 'Could not read those cookies.',
+    });
+  }
+
+  try {
+    const account = await getAccount(cookie);
+    reply.setCookie('__rz_yt', cookie, youtubeSessionCookieOptions());
+    return reply.header('Cache-Control', 'private, no-store').send({ connected: true, user: account });
+  } catch (error: any) {
+    return reply.code(401).header('Cache-Control', 'private, no-store').send({
+      connected: false,
+      error:
+        error instanceof YTAuthError
+          ? error.message
+          : 'YouTube Music rejected those cookies. Copy a fresh Cookie header while signed in.',
     });
   }
 });
 
-app.get<{ Params: { id: string } }>('/api/youtube/playlists/:id', async (request, reply) => {
-  const accessToken = await getYouTubeAccessToken(request);
-  if (!accessToken) {
-    return reply.code(401).header('Cache-Control', 'private, no-store').send({ error: 'Sign in with Google to load YouTube playlists.', tracks: [] });
+app.get('/api/ytmusic/status', async (request, reply) => {
+  const cookie = getYouTubeMusicCookie(request);
+  if (!cookie) {
+    return reply.header('Cache-Control', 'private, no-store').send({ connected: false, user: null });
   }
-  const id = request.params.id;
-  if (!id || id.length > 128) throw badRequest('invalid playlist id');
   try {
-    if (id === 'liked') {
-      const videos = await getLikedVideos(accessToken, 200);
-      return reply.header('Cache-Control', 'private, max-age=30').send({
-        id,
-        title: 'Liked Music',
-        tracks: toYouTubePublicTracks(videos),
+    const user = await getAccount(cookie);
+    return reply.header('Cache-Control', 'private, no-store').send({ connected: true, user });
+  } catch {
+    return reply.header('Cache-Control', 'private, no-store').send({ connected: false, user: null, expired: true });
+  }
+});
+
+app.delete('/api/ytmusic/session', async (request, reply) => {
+  const cookie = getYouTubeMusicCookie(request);
+  if (cookie) clearAccountCache(cookie);
+  reply.clearCookie('__rz_yt', { path: '/' });
+  return reply.header('Cache-Control', 'private, no-store').send({ connected: false });
+});
+
+app.get('/api/ytmusic/home', async (request, reply) => {
+  const cookie = getYouTubeMusicCookie(request);
+  try {
+    const shelves = await fetchHome(cookie ?? undefined);
+    return reply.header('Cache-Control', 'private, no-store').send({
+      connected: Boolean(cookie),
+      shelves: mapYouTubeShelves(shelves),
+    });
+  } catch (error: any) {
+    if (error instanceof YTAuthError) {
+      return reply.code(401).header('Cache-Control', 'private, no-store').send({ connected: false, error: error.message, shelves: [] });
+    }
+    return reply.code(502).send({ connected: Boolean(cookie), error: 'YouTube Music home is unavailable right now.', shelves: [] });
+  }
+});
+
+app.get('/api/ytmusic/library', async (request, reply) => {
+  const cookie = getYouTubeMusicCookie(request);
+  if (!cookie) {
+    return reply.code(401).header('Cache-Control', 'private, no-store').send({ connected: false, playlists: [] });
+  }
+  try {
+    const playlists = await fetchLibrary(cookie);
+    return reply.header('Cache-Control', 'private, no-store').send({ connected: true, playlists });
+  } catch (error: any) {
+    if (error instanceof YTAuthError) {
+      return reply.code(401).header('Cache-Control', 'private, no-store').send({
+        connected: false,
+        playlists: [],
+        error: 'YouTube Music session expired — reconnect with fresh cookies.',
       });
     }
-    if (!/^[A-Za-z0-9_-]{10,64}$/.test(id)) throw badRequest('invalid playlist id');
-    const videos = await getPlaylistItems(accessToken, id, 200);
-    return reply.header('Cache-Control', 'private, max-age=30').send({ id, tracks: toYouTubePublicTracks(videos) });
-  } catch (error: any) {
-    if (error instanceof AppError) throw error;
-    const status = typeof error?.status === 'number' ? error.status : 502;
-    return reply.code(status === 401 || status === 403 ? 401 : 502).send({
-      error: 'Could not load this YouTube playlist.',
-      tracks: [],
+    return reply.code(502).header('Cache-Control', 'private, no-store').send({ connected: true, playlists: [], error: 'YouTube Music library is unavailable.' });
+  }
+});
+
+app.get<{ Params: { id: string }; Querystring: { params?: string } }>('/api/ytmusic/browse/:id', async (request, reply) => {
+  const id = request.params.id;
+  if (!/^[A-Za-z0-9_-]{2,128}$/.test(id)) throw badRequest('invalid YouTube Music id');
+  const cookie = getYouTubeMusicCookie(request);
+  try {
+    const page = await fetchBrowse(cookie ?? undefined, id, request.query.params);
+    return reply.header('Cache-Control', 'private, no-store').send({
+      id,
+      header: page.header,
+      tracks: toYouTubePublicTracks(
+        page.tracks,
+        page.header?.kind === 'album' ? page.header.title : undefined,
+        300,
+        page.header?.thumbnail,
+      ),
+      shelves: mapYouTubeShelves(page.shelves),
     });
+  } catch (error: any) {
+    if (error instanceof YTAuthError) {
+      return reply.code(401).send({ error: 'YouTube Music session expired — reconnect.', tracks: [] });
+    }
+    if (error instanceof AppError) throw error;
+    return reply.code(502).send({ error: 'Could not load this YouTube Music page.', tracks: [] });
+  }
+});
+
+app.get<{ Params: { id: string }; Querystring: { params?: string } }>('/api/ytmusic/artist/:id', async (request, reply) => {
+  const id = request.params.id;
+  if (!/^[A-Za-z0-9_-]{2,128}$/.test(id)) throw badRequest('invalid YouTube Music artist id');
+  const cookie = getYouTubeMusicCookie(request);
+  try {
+    const page = await fetchArtist(cookie ?? undefined, id, request.query.params);
+    return reply.header('Cache-Control', 'private, no-store').send({
+      id,
+      header: page.header,
+      tracks: toYouTubePublicTracks(page.tracks),
+      shelves: mapYouTubeShelves(page.shelves),
+    });
+  } catch (error: any) {
+    if (error instanceof YTAuthError) {
+      return reply.code(401).send({ error: 'YouTube Music session expired — reconnect.', tracks: [] });
+    }
+    if (error instanceof AppError) throw error;
+    return reply.code(502).send({ error: 'Could not load this artist.', tracks: [] });
+  }
+});
+
+app.get<{ Querystring: { q?: string; filter?: string } }>('/api/ytmusic/search', async (request, reply) => {
+  const query = request.query.q?.trim();
+  if (!query) throw badRequest('q is required');
+  const cookie = getYouTubeMusicCookie(request);
+  try {
+    const results = await fetchSearchBundle(cookie ?? undefined, query);
+    return reply.header('Cache-Control', 'private, no-store').send({
+      query,
+      tracks: toYouTubePublicTracks(results.tracks, undefined, 40),
+      albums: results.albums,
+      artists: results.artists,
+      playlists: results.playlists,
+    });
+  } catch (error: any) {
+    if (error instanceof YTAuthError) {
+      return reply.code(401).send({ error: 'YouTube Music session expired — reconnect.', tracks: [] });
+    }
+    return reply.code(502).send({ error: 'YouTube Music search is unavailable.', tracks: [] });
   }
 });
 
@@ -1339,7 +1430,21 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
         upstreamHeaders['Referer'] = 'https://www.youtube.com/';
         upstreamHeaders['Origin'] = 'https://www.youtube.com';
       }
-      if (request.headers.range) {
+      if (targetUrl.includes('googlevideo.com')) {
+        // googlevideo rejects open-ended ranges (bytes=0- → HTTP 403) and only
+        // serves bounded chunks, so cap every request at 2 MiB. The media
+        // element simply asks for the next chunk when it needs one.
+        const CHUNK = 1024 * 1024;
+        const requested = request.headers.range;
+        const match = requested ? /^bytes=(\d+)-(\d*)$/.exec(requested) : null;
+        if (match) {
+          const start = Number(match[1]);
+          const end = match[2] ? Number(match[2]) : start + CHUNK - 1;
+          upstreamHeaders['Range'] = `bytes=${start}-${Math.max(start, Math.min(end, start + CHUNK - 1))}`;
+        } else {
+          upstreamHeaders['Range'] = `bytes=0-${CHUNK - 1}`;
+        }
+      } else if (request.headers.range) {
         upstreamHeaders['Range'] = request.headers.range;
       }
       const controller = new AbortController();

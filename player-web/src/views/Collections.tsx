@@ -87,7 +87,7 @@ export function PlaylistView({ id }: { id: string }) {
           <h2>{ytLoading || id.startsWith('yt-') ? 'Loading YouTube tracks…' : 'This playlist is empty'}</h2>
           <p>
             {id.startsWith('yt-')
-              ? 'Fetching your Google library through InnerTubeX. If nothing appears, reconnect Google.'
+              ? 'Fetching your YouTube Music library through InnerTubeX. If nothing appears, reconnect your session cookie.'
               : 'Add tracks from any row’s ••• menu, or start from the catalogue.'}
           </p>
           {!id.startsWith('yt-') ? (

@@ -16,6 +16,7 @@ import {
   getAllTracks,
   getTrack,
   hydrateStoredTracks,
+  providerRouteForTrack,
   registerApiTracks,
   setTrackLyrics,
   type ApiPublicTrack,
@@ -32,6 +33,10 @@ import type {
   ThemeId,
   Track,
   View,
+  YouTubeCollectionItem,
+  YouTubePage,
+  YouTubeSearchResults,
+  YouTubeShelf,
 } from './types';
 import { EQ_FREQUENCIES, dbToGain, filtersFromGains, gainsFromFilters, type EqFilter } from './autoeq';
 
@@ -61,6 +66,65 @@ export interface YouTubeState {
   avatar?: string;
   playlists: YouTubePlaylistSummary[];
   error?: string;
+}
+
+interface ApiYouTubeCollection {
+  browseId: string;
+  params?: string;
+  title: string;
+  subtitle?: string;
+  thumbnail?: string;
+  kind: 'album' | 'playlist' | 'artist' | 'video';
+}
+
+interface ApiYouTubeShelf {
+  title: string;
+  subtitle?: string;
+  tracks: ApiPublicTrack[];
+  collections: ApiYouTubeCollection[];
+}
+
+function mapYouTubeLibrary(input: unknown): YouTubePlaylistSummary[] {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter((item): item is ApiYouTubeCollection => Boolean(item && typeof item.browseId === 'string' && item.title))
+    .map((item) => {
+      const count = /(\d[\d,.]*)\s*(?:songs?|tracks?|videos?)/i.exec(item.subtitle ?? '');
+      return {
+        id: item.browseId,
+        title: item.title,
+        description: item.subtitle,
+        thumbnail: item.thumbnail,
+        itemCount: count ? Number(count[1].replace(/[,.]/g, '')) || 0 : 0,
+        kind: item.browseId === 'VLLM' ? 'liked' : 'playlist',
+      };
+    });
+}
+
+function playlistsToPlaylists(playlists: YouTubePlaylistSummary[]): Playlist[] {
+  return playlists.map((playlist, index) => ({
+    id: `yt-${playlist.id}`,
+    name: playlist.title,
+    description:
+      playlist.kind === 'liked'
+        ? 'Your YouTube Music likes, streamed through InnerTubeX.'
+        : `YouTube Music playlist · ${playlist.itemCount || '…'} tracks`,
+    trackIds: [],
+    hue: (196 + index * 26) % 360,
+    hue2: (252 + index * 26) % 360,
+  }));
+}
+
+function shelvesFromApi(shelves: unknown): YouTubeShelf[] {
+  if (!Array.isArray(shelves)) return [];
+  return (shelves as ApiYouTubeShelf[])
+    .filter((shelf) => shelf && Array.isArray(shelf.tracks) && Array.isArray(shelf.collections))
+    .map((shelf) => ({
+      title: shelf.title,
+      subtitle: shelf.subtitle,
+      tracks: registerApiTracks(shelf.tracks, '/p/ytmusic'),
+      collections: shelf.collections,
+    }));
 }
 
 interface Toast {
@@ -100,6 +164,7 @@ export interface PlayerState {
   lyricsSource?: string;
   fullscreen: FullscreenMode;
   youtube: YouTubeState;
+  youtubeModal: boolean;
   catalogVersion: number;
   recentlyPlayedIds: string[];
   toast: Toast | null;
@@ -149,6 +214,7 @@ type Action =
   | { type: 'SET_LYRICS_STATUS'; status: 'idle' | 'loading' | 'ready' | 'none'; source?: string }
   | { type: 'SET_FULLSCREEN'; mode: FullscreenMode }
   | { type: 'SET_YOUTUBE'; youtube: Partial<YouTubeState> }
+  | { type: 'SET_YT_MODAL'; open: boolean }
   | { type: 'ADD_SYSTEM_PLAYLISTS'; playlists: Playlist[] }
   | { type: 'TOAST'; text: string }
   | { type: 'DISMISS_TOAST' };
@@ -204,6 +270,7 @@ function initialState(): PlayerState {
     lyricsStatus: 'idle',
     fullscreen: 'closed',
     youtube: { status: 'idle', playlists: [] },
+    youtubeModal: false,
     catalogVersion: 0,
     recentlyPlayedIds: [],
     toast: null,
@@ -630,6 +697,8 @@ function reducer(state: PlayerState, action: Action): PlayerState {
       return { ...state, fullscreen: action.mode };
     case 'SET_YOUTUBE':
       return { ...state, youtube: { ...state.youtube, ...action.youtube } };
+    case 'SET_YT_MODAL':
+      return { ...state, youtubeModal: action.open };
     case 'ADD_SYSTEM_PLAYLISTS': {
       const existing = new Map(state.playlists.map((playlist) => [playlist.id, playlist]));
       for (const playlist of action.playlists) {
@@ -667,9 +736,14 @@ export interface PlayerApi {
   toast: (text: string) => void;
   searchRemote: (query: string) => Promise<Track[]>;
   refreshYouTube: () => Promise<void>;
-  loadYouTubePlaylist: (playlistId: string) => Promise<boolean>;
+  loadYouTubePlaylist: (playlistId: string, params?: string) => Promise<boolean>;
   connectYouTube: () => void;
   disconnectYouTube: () => Promise<void>;
+  loadYouTubeHome: () => Promise<YouTubeShelf[]>;
+  loadYouTubeArtist: (artistId: string, params?: string) => Promise<YouTubePage | null>;
+  loadYouTubeCollection: (collectionId: string, params?: string) => Promise<YouTubePage | null>;
+  searchYouTube: (query: string) => Promise<YouTubeSearchResults>;
+  playYouTube: (ids: string[], startIndex?: number) => void;
   setFullscreen: (mode: FullscreenMode) => void;
 }
 
@@ -836,7 +910,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const trackKey = `${currentTrack.id}|${state.providerRoute}|${state.quality}`;
+    const trackProvider = providerRouteForTrack(currentTrack.id) ?? state.providerRoute;
+    const trackKey = `${currentTrack.id}|${trackProvider}|${state.quality}`;
     const isSameTrack = activeTrackKeyRef.current === trackKey;
 
     if (isSameTrack) {
@@ -861,7 +936,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       audioCtxRef.current.resume().catch(() => {});
     }
 
-    const prefix = state.providerRoute;
+    const prefix = trackProvider;
     const atmos = state.quality === 'DOLBY_ATMOS' ? 'only' : 'auto';
     const qs = new URLSearchParams({
       quality: state.quality,
@@ -891,6 +966,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }
       });
     };
+
+    // googlevideo blocks cross-origin media, so YouTube tracks always use the
+    // server-side audio proxy instead of the resolved direct URL.
+    if (prefix === '/p/ytmusic') {
+      tryPlayUrl(proxyEndpoint, null);
+      return () => {
+        cancelled = true;
+      };
+    }
 
     fetch(directEndpoint)
       .then((res) => {
@@ -1011,18 +1095,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        // 3. YouTube Music library (InnerTubeX + Google OAuth)
-        const ytStatus = await fetch('/api/youtube/status')
+        // 3. YouTube Music library (cookie-authenticated InnerTube session)
+        const ytStatus = await fetch('/api/ytmusic/status')
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null);
         if (alive && ytStatus?.connected) {
-          const yt = await fetch('/api/youtube/playlists')
+          const yt = await fetch('/api/ytmusic/library')
             .then((r) => (r.ok ? r.json() : null))
             .catch(() => null);
           if (alive) {
-            const playlists: YouTubePlaylistSummary[] = Array.isArray(yt?.playlists)
-              ? yt.playlists.filter((p: YouTubePlaylistSummary) => p && typeof p.id === 'string')
-              : [];
+            const playlists = mapYouTubeLibrary(yt?.playlists);
             dispatch({
               type: 'SET_YOUTUBE',
               youtube: {
@@ -1034,20 +1116,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
               },
             });
             if (playlists.length > 0) {
-              dispatch({
-                type: 'ADD_SYSTEM_PLAYLISTS',
-                playlists: playlists.map((playlist, index) => ({
-                  id: `yt-${playlist.id}`,
-                  name: playlist.title,
-                  description:
-                    playlist.kind === 'liked'
-                      ? 'Your YouTube liked videos, streamed through InnerTubeX.'
-                      : `YouTube Music playlist · ${playlist.itemCount} videos`,
-                  trackIds: [],
-                  hue: (196 + index * 26) % 360,
-                  hue2: (252 + index * 26) % 360,
-                })),
-              });
+              dispatch({ type: 'ADD_SYSTEM_PLAYLISTS', playlists: playlistsToPlaylists(playlists) });
             }
           }
         } else if (alive && ytStatus) {
@@ -1140,17 +1209,24 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const refreshYouTube = useCallback(async () => {
     dispatch({ type: 'SET_YOUTUBE', youtube: { status: 'loading' } });
-    const status = await fetch('/api/youtube/status')
+    const status = await fetch('/api/ytmusic/status')
       .then((res) => (res.ok ? res.json() : null))
       .catch(() => null);
     if (!status?.connected) {
       dispatch({ type: 'SET_YOUTUBE', youtube: { status: 'disconnected', playlists: [] } });
       return;
     }
-    const data = await fetch('/api/youtube/playlists')
-      .then((res) => (res.ok ? res.json() : null))
-      .catch(() => null);
-    const playlists: YouTubePlaylistSummary[] = Array.isArray(data?.playlists) ? data.playlists : [];
+
+    const res = await fetch('/api/ytmusic/library').catch(() => null);
+    if (res?.status === 401) {
+      dispatch({
+        type: 'SET_YOUTUBE',
+        youtube: { status: 'disconnected', playlists: [], error: 'YouTube Music session expired — reconnect with fresh cookies.' },
+      });
+      return;
+    }
+    const data = res && res.ok ? ((await res.json()) as { playlists?: unknown; error?: string }) : null;
+    const playlists = mapYouTubeLibrary(data?.playlists);
     dispatch({
       type: 'SET_YOUTUBE',
       youtube: {
@@ -1162,56 +1238,134 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       },
     });
     if (playlists.length > 0) {
-      dispatch({
-        type: 'ADD_SYSTEM_PLAYLISTS',
-        playlists: playlists.map((playlist, index) => ({
-          id: `yt-${playlist.id}`,
-          name: playlist.title,
-          description:
-            playlist.kind === 'liked'
-              ? 'Your YouTube liked videos, streamed through InnerTubeX.'
-              : `YouTube Music playlist · ${playlist.itemCount} videos`,
-          trackIds: [],
-          hue: (196 + index * 26) % 360,
-          hue2: (252 + index * 26) % 360,
-        })),
-      });
+      dispatch({ type: 'ADD_SYSTEM_PLAYLISTS', playlists: playlistsToPlaylists(playlists) });
     }
   }, []);
 
-  const loadYouTubePlaylist = useCallback(async (playlistId: string): Promise<boolean> => {
-    const res = await fetch(`/api/youtube/playlists/${encodeURIComponent(playlistId)}`).catch(() => null);
+  const loadYouTubePlaylist = useCallback(async (playlistId: string, params?: string): Promise<boolean> => {
+    const qs = params ? `?params=${encodeURIComponent(params)}` : '';
+    const res = await fetch(`/api/ytmusic/browse/${encodeURIComponent(playlistId)}${qs}`).catch(() => null);
     if (!res || !res.ok) {
       const message = res?.status === 401
-        ? 'YouTube session expired — sign in with Google again.'
-        : 'Could not load this YouTube playlist.';
+        ? 'YouTube Music session expired — reconnect with fresh cookies.'
+        : 'Could not load this YouTube Music page.';
       dispatch({ type: 'TOAST', text: message });
       if (res?.status === 401) dispatch({ type: 'SET_YOUTUBE', youtube: { status: 'disconnected' } });
       return false;
     }
-    const data = (await res.json()) as { tracks?: ApiPublicTrack[]; title?: string };
-    const tracks = registerApiTracks(data.tracks ?? []);
+    const data = (await res.json()) as {
+      tracks?: ApiPublicTrack[];
+      header?: { title?: string; subtitle?: string } | null;
+    };
+    const tracks = registerApiTracks(data.tracks ?? [], '/p/ytmusic');
     const ids = tracks.map((track) => track.id);
     dispatch({ type: 'SET_PROVIDER_ROUTE', route: '/p/ytmusic' });
+    if (data.header?.title) {
+      dispatch({
+        type: 'ADD_SYSTEM_PLAYLISTS',
+        playlists: [{
+          id: `yt-${playlistId}`,
+          name: data.header.title,
+          description: data.header.subtitle ?? 'YouTube Music',
+          trackIds: [],
+          hue: 204,
+          hue2: 268,
+        }],
+      });
+    }
     dispatch({ type: 'SYNC_SYSTEM_PLAYLIST', playlistId: `yt-${playlistId}`, trackIds: ids });
     dispatch({ type: 'BUMP_CATALOG' });
     dispatch({
       type: 'TOAST',
-      text: ids.length > 0 ? `${ids.length} YouTube tracks ready · InnerTubeX` : 'This YouTube playlist is empty.',
+      text: ids.length > 0 ? `${ids.length} YouTube Music tracks ready · InnerTubeX` : 'This playlist is empty.',
     });
     return ids.length > 0;
   }, []);
 
-  const connectYouTube = useCallback(() => {
-    if (typeof window === 'undefined') return;
-    const next = `${window.location.pathname}${window.location.search}`;
-    window.location.assign(`/api/auth/google/login?youtube=1&next=${encodeURIComponent(next)}`);
+  const loadYouTubeHome = useCallback(async (): Promise<YouTubeShelf[]> => {
+    const res = await fetch('/api/ytmusic/home').catch(() => null);
+    if (!res || !res.ok) return [];
+    const data = (await res.json()) as { shelves?: unknown };
+    const shelves = shelvesFromApi(data.shelves);
+    if (shelves.length > 0) dispatch({ type: 'BUMP_CATALOG' });
+    return shelves;
   }, []);
 
+  const loadYouTubeArtist = useCallback(async (artistId: string, params?: string): Promise<YouTubePage | null> => {
+    const qs = params ? `?params=${encodeURIComponent(params)}` : '';
+    const res = await fetch(`/api/ytmusic/artist/${encodeURIComponent(artistId)}${qs}`).catch(() => null);
+    if (!res || !res.ok) {
+      dispatch({ type: 'TOAST', text: 'Could not load this YouTube Music artist.' });
+      return null;
+    }
+    const data = (await res.json()) as {
+      header?: YouTubePage['header'];
+      tracks?: ApiPublicTrack[];
+      shelves?: unknown;
+    };
+    const page: YouTubePage = {
+      header: data.header ?? null,
+      tracks: registerApiTracks(data.tracks ?? [], '/p/ytmusic'),
+      shelves: shelvesFromApi(data.shelves),
+    };
+    dispatch({ type: 'BUMP_CATALOG' });
+    return page;
+  }, []);
+
+  const loadYouTubeCollection = useCallback(async (collectionId: string, params?: string): Promise<YouTubePage | null> => {
+    const qs = params ? `?params=${encodeURIComponent(params)}` : '';
+    const res = await fetch(`/api/ytmusic/browse/${encodeURIComponent(collectionId)}${qs}`).catch(() => null);
+    if (!res || !res.ok) return null;
+    const data = (await res.json()) as {
+      header?: YouTubePage['header'];
+      tracks?: ApiPublicTrack[];
+      shelves?: unknown;
+    };
+    const page: YouTubePage = {
+      header: data.header ?? null,
+      tracks: registerApiTracks(data.tracks ?? [], '/p/ytmusic'),
+      shelves: shelvesFromApi(data.shelves),
+    };
+    dispatch({ type: 'BUMP_CATALOG' });
+    return page;
+  }, []);
+
+  const searchYouTube = useCallback(async (query: string): Promise<YouTubeSearchResults> => {
+    const empty: YouTubeSearchResults = { tracks: [], albums: [], artists: [], playlists: [] };
+    const trimmed = query.trim();
+    if (!trimmed) return empty;
+    const res = await fetch(`/api/ytmusic/search?q=${encodeURIComponent(trimmed)}`).catch(() => null);
+    if (!res || !res.ok) return empty;
+    const data = (await res.json()) as {
+      tracks?: ApiPublicTrack[];
+      albums?: YouTubeCollectionItem[];
+      artists?: YouTubeCollectionItem[];
+      playlists?: YouTubeCollectionItem[];
+    };
+    const tracks = registerApiTracks(data.tracks ?? [], '/p/ytmusic');
+    if (tracks.length > 0) dispatch({ type: 'BUMP_CATALOG' });
+    return {
+      tracks,
+      albums: data.albums ?? [],
+      artists: data.artists ?? [],
+      playlists: data.playlists ?? [],
+    };
+  }, []);
+
+  const playYouTube = useCallback((ids: string[], startIndex = 0) => {
+    if (ids.length === 0) return;
+    dispatch({ type: 'SET_PROVIDER_ROUTE', route: '/p/ytmusic' });
+    dispatch({ type: 'BUMP_CATALOG' });
+    dispatch({ type: 'PLAY_CONTEXT', ids, startIndex });
+  }, []);
+
+  const connectYouTube = useCallback(() => dispatch({ type: 'SET_YT_MODAL', open: true }), []);
+
   const disconnectYouTube = useCallback(async () => {
-    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    await fetch('/api/ytmusic/session', { method: 'DELETE' }).catch(() => {});
     dispatch({ type: 'SET_YOUTUBE', youtube: { status: 'disconnected', playlists: [] } });
-    dispatch({ type: 'TOAST', text: 'Disconnected Google account' });
+    dispatch({ type: 'SET_YT_MODAL', open: false });
+    dispatch({ type: 'TOAST', text: 'Disconnected YouTube Music' });
   }, []);
 
   const setFullscreen = useCallback((mode: FullscreenMode) => {
@@ -1273,6 +1427,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       loadYouTubePlaylist,
       connectYouTube,
       disconnectYouTube,
+      loadYouTubeHome,
+      loadYouTubeArtist,
+      loadYouTubeCollection,
+      searchYouTube,
+      playYouTube,
       setFullscreen,
     }),
     [
@@ -1297,6 +1456,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       loadYouTubePlaylist,
       connectYouTube,
       disconnectYouTube,
+      loadYouTubeHome,
+      loadYouTubeArtist,
+      loadYouTubeCollection,
+      searchYouTube,
+      playYouTube,
       setFullscreen,
     ],
   );

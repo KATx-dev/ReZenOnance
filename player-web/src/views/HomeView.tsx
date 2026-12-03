@@ -5,6 +5,7 @@ import { AlbumCard, PlaylistCard, Section } from '../components/Cards';
 import { Cover } from '../components/Cover';
 import { Icon } from '../components/Icon';
 import { TrackTable } from '../components/TrackTable';
+import { YouTubeHomeSection } from './YouTube';
 
 function greeting(): string {
   const hour = new Date().getHours();
@@ -94,6 +95,8 @@ export function HomeView() {
           </div>
         </section>
       ) : null}
+
+      <YouTubeHomeSection />
 
       <Section
         title="Community &amp; curated"

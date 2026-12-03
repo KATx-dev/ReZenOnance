@@ -16,7 +16,7 @@ const filters: Array<{ id: Filter; label: string }> = [
 ];
 
 export function LibraryView() {
-  const { state, playContext, navigate, likedTracks, connectYouTube, loadYouTubePlaylist, refreshYouTube } = usePlayer();
+  const { state, playContext, navigate, likedTracks, connectYouTube, refreshYouTube } = usePlayer();
   const [filter, setFilter] = useState<Filter>('all');
   const likedIds = likedTracks.map((track) => track.id);
   const albums = getAllAlbums();
@@ -75,8 +75,8 @@ export function LibraryView() {
           title="YouTube Music"
           subtitle={
             state.youtube.status === 'connected'
-              ? `${state.youtube.name ?? 'Google account'} · liked videos and playlists via InnerTubeX`
-              : 'Sign in with Google to stream your liked videos and YouTube playlists.'
+              ? `${state.youtube.name ?? 'YouTube Music session'} · likes and playlists via InnerTubeX`
+              : 'Connect your music.youtube.com session to stream your likes and playlists.'
           }
           action={
             state.youtube.status === 'connected' ? (
@@ -93,10 +93,7 @@ export function LibraryView() {
                 <button
                   key={playlist.id}
                   className="card card--button"
-                  onClick={async () => {
-                    const ok = await loadYouTubePlaylist(playlist.id);
-                    if (ok) navigate({ kind: 'playlist', id: `yt-${playlist.id}` });
-                  }}
+                  onClick={() => navigate({ kind: 'yt-collection', id: playlist.id })}
                 >
                   <div className="card__art">
                     <Cover
@@ -120,15 +117,15 @@ export function LibraryView() {
           ) : (
             <div className="library-note yt-note">
               <div className="yt-note__icon">
-                <Icon name="google" size={24} />
+                <Icon name="youtube" size={24} />
               </div>
               <div>
-                <h3>Connect your Google account</h3>
-                <p>Liked videos, your own playlists and YouTube Music search, streamed through InnerTubeX.</p>
+                <h3>Connect YouTube Music</h3>
+                <p>Sign in at music.youtube.com once, paste the session cookie, and InnerTube unlocks your homepage, artists and playlists.</p>
               </div>
               <button className="btn btn--solid btn--sm" onClick={connectYouTube}>
                 <Icon name="youtube" size={15} />
-                Connect YouTube
+                Connect
               </button>
             </div>
           )}

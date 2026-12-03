@@ -6,7 +6,9 @@ export type View =
   | { kind: 'liked' }
   | { kind: 'playlist'; id: string }
   | { kind: 'album'; id: string }
-  | { kind: 'artist'; id: string };
+  | { kind: 'artist'; id: string }
+  | { kind: 'yt-collection'; id: string; params?: string }
+  | { kind: 'yt-artist'; id: string; params?: string };
 
 export interface LyricLine {
   /** Start time in seconds. */
@@ -81,6 +83,43 @@ export interface Playlist {
   hue2: number;
   /** True for playlists created in the UI. */
   created?: boolean;
+}
+
+export interface YouTubeCollectionItem {
+  browseId: string;
+  params?: string;
+  title: string;
+  subtitle?: string;
+  thumbnail?: string;
+  kind: 'album' | 'playlist' | 'artist' | 'video';
+}
+
+export interface YouTubeShelf {
+  title: string;
+  subtitle?: string;
+  tracks: Track[];
+  collections: YouTubeCollectionItem[];
+}
+
+export interface YouTubeHeader {
+  title: string;
+  subtitle?: string;
+  description?: string;
+  thumbnail?: string;
+  kind: string;
+}
+
+export interface YouTubePage {
+  header: YouTubeHeader | null;
+  tracks: Track[];
+  shelves: YouTubeShelf[];
+}
+
+export interface YouTubeSearchResults {
+  tracks: Track[];
+  albums: YouTubeCollectionItem[];
+  artists: YouTubeCollectionItem[];
+  playlists: YouTubeCollectionItem[];
 }
 
 export type RepeatMode = 'off' | 'all' | 'one';

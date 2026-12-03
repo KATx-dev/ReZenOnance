@@ -59,25 +59,15 @@ export function getBaseUrl(request: { headers: Record<string, any>; protocol?: s
 }
 
 // Google OAuth Helpers
-export const GOOGLE_BASE_SCOPES = 'openid email profile';
-export const YOUTUBE_READONLY_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
-
-export function getGoogleAuthUrl(params: {
-  clientId: string;
-  redirectUri: string;
-  state: string;
-  scopes?: string;
-  offline?: boolean;
-}): string {
+export function getGoogleAuthUrl(params: { clientId: string; redirectUri: string; state: string }): string {
   const u = new URL('https://accounts.google.com/o/oauth2/v2/auth');
   u.searchParams.set('client_id', params.clientId);
   u.searchParams.set('redirect_uri', params.redirectUri);
   u.searchParams.set('response_type', 'code');
-  u.searchParams.set('scope', params.scopes ?? GOOGLE_BASE_SCOPES);
+  u.searchParams.set('scope', 'openid email profile');
   u.searchParams.set('state', params.state);
-  u.searchParams.set('access_type', params.offline ? 'offline' : 'online');
-  u.searchParams.set('prompt', params.offline ? 'consent select_account' : 'select_account');
-  u.searchParams.set('include_granted_scopes', 'true');
+  u.searchParams.set('access_type', 'online');
+  u.searchParams.set('prompt', 'select_account');
   return u.toString();
 }
 
@@ -86,7 +76,7 @@ export async function exchangeGoogleCode(params: {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
-}): Promise<{ accessToken: string; idToken?: string; refreshToken?: string; expiresIn?: number; scope?: string }> {
+}): Promise<{ accessToken: string; idToken?: string }> {
   const res = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -104,13 +94,7 @@ export async function exchangeGoogleCode(params: {
   }
   const data = await res.json() as any;
   if (!data.access_token) throw new Error('Missing access_token from Google response');
-  return {
-    accessToken: data.access_token,
-    idToken: data.id_token,
-    refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : undefined,
-    expiresIn: Number(data.expires_in) || undefined,
-    scope: typeof data.scope === 'string' ? data.scope : undefined,
-  };
+  return { accessToken: data.access_token, idToken: data.id_token };
 }
 
 export async function fetchGoogleProfile(accessToken: string): Promise<{ id: string; email: string; name: string; avatar?: string }> {
