@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   albumsFor,
   formatLongDuration,
@@ -30,8 +31,24 @@ export function NotFound({ label }: { label: string }) {
 }
 
 export function PlaylistView({ id }: { id: string }) {
-  const { state, dispatch, playContext, navigate } = usePlayer();
+  const { state, dispatch, playContext, navigate, loadYouTubePlaylist } = usePlayer();
+  const [ytLoading, setYtLoading] = useState(false);
   const playlist = getPlaylist(id, state.playlists);
+
+  // Lazy-load a YouTube playlist the first time it is opened.
+  useEffect(() => {
+    if (!id.startsWith('yt-') || !playlist || playlist.trackIds.length > 0 || ytLoading) return;
+    let alive = true;
+    setYtLoading(true);
+    loadYouTubePlaylist(id.slice(3)).finally(() => {
+      if (alive) setYtLoading(false);
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, playlist?.trackIds.length]);
+
   if (!playlist) return <NotFound label="Playlist" />;
 
   const ids = playlist.trackIds;
@@ -65,14 +82,20 @@ export function PlaylistView({ id }: { id: string }) {
       {ids.length === 0 ? (
         <div className="empty-state">
           <span className="empty-state__icon">
-            <Icon name="plus" size={22} />
+            <Icon name={ytLoading || id.startsWith('yt-') ? 'youtube' : 'plus'} size={22} />
           </span>
-          <h2>This playlist is empty</h2>
-          <p>Add tracks from any row’s ••• menu, or start from the catalogue.</p>
-          <button className="btn btn--ghost" onClick={() => navigate({ kind: 'search' })}>
-            <Icon name="search" size={15} />
-            Browse music
-          </button>
+          <h2>{ytLoading || id.startsWith('yt-') ? 'Loading YouTube tracks…' : 'This playlist is empty'}</h2>
+          <p>
+            {id.startsWith('yt-')
+              ? 'Fetching your Google library through InnerTubeX. If nothing appears, reconnect Google.'
+              : 'Add tracks from any row’s ••• menu, or start from the catalogue.'}
+          </p>
+          {!id.startsWith('yt-') ? (
+            <button className="btn btn--ghost" onClick={() => navigate({ kind: 'search' })}>
+              <Icon name="search" size={15} />
+              Browse music
+            </button>
+          ) : null}
         </div>
       ) : (
         <TrackTable

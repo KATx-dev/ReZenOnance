@@ -7,8 +7,10 @@ interface SidebarProps {
 }
 
 export function Sidebar({ onCreatePlaylist }: SidebarProps) {
-  const { state, dispatch, navigate, likedTracks } = usePlayer();
+  const { state, dispatch, navigate, likedTracks, connectYouTube, disconnectYouTube, refreshYouTube } = usePlayer();
   const view = state.view;
+  const youtube = state.youtube;
+  const connected = youtube.status === 'connected';
 
   return (
     <aside className="sidebar">
@@ -86,7 +88,13 @@ export function Sidebar({ onCreatePlaylist }: SidebarProps) {
                 <Cover hue={playlist.hue} hue2={playlist.hue2} size="sm" />
                 <span className="side-item__text">
                   <span>{playlist.name}</span>
-                  <small>{playlist.created ? 'Your playlist' : 'Playlist'} · {playlist.trackIds.length}</small>
+                  <small>
+                    {playlist.id.startsWith('yt-')
+                      ? `YouTube · ${playlist.trackIds.length || '…'}`
+                      : playlist.created
+                        ? `Your playlist · ${playlist.trackIds.length}`
+                        : `Playlist · ${playlist.trackIds.length}`}
+                  </small>
                 </span>
               </button>
             );
@@ -94,29 +102,64 @@ export function Sidebar({ onCreatePlaylist }: SidebarProps) {
         </div>
       </div>
 
-      <div className="sidebar__footer">
-        <span className="avatar">R</span>
-        <span className="sidebar__user">
-          <span>ReZen Engine</span>
-          <small>
-            {state.providerRoute === '/p/qobuz'
-              ? 'Direct Qobuz'
-              : state.providerRoute === '/p/tidal'
-                ? 'Direct Tidal · Atmos'
-                : state.providerRoute === '/p/arcod'
-                  ? 'Arcod split'
-                  : state.providerRoute === '/p/monochrome'
-                    ? 'Monochrome split'
-                    : 'Master lossless'}
-          </small>
-        </span>
-        <button
-          className={`icon-btn icon-btn--tiny ${state.panel === 'visuals' ? 'is-active' : ''}`.trim()}
-          aria-label="Background settings"
-          onClick={() => dispatch({ type: 'SET_PANEL', panel: state.panel === 'visuals' ? 'none' : 'visuals' })}
-        >
-          <Icon name="palette" size={16} />
+      {!connected ? (
+        <button className="yt-connect" onClick={connectYouTube}>
+          <span className="yt-connect__icon">
+            <Icon name="google" size={17} />
+          </span>
+          <span className="yt-connect__text">
+            <strong>Connect YouTube</strong>
+            <small>Liked music &amp; playlists</small>
+          </span>
+          <Icon name="youtube" size={18} />
         </button>
+      ) : null}
+
+      <div className="sidebar__footer">
+        {connected ? (
+          <>
+            {youtube.avatar ? (
+              <img className="avatar avatar--img" src={youtube.avatar} alt="" referrerPolicy="no-referrer" />
+            ) : (
+              <span className="avatar">{(youtube.name ?? 'G').slice(0, 1).toUpperCase()}</span>
+            )}
+            <span className="sidebar__user">
+              <span>{youtube.name ?? 'Google account'}</span>
+              <small>YouTube Music · {youtube.playlists.length} playlists</small>
+            </span>
+            <button
+              className="icon-btn icon-btn--tiny"
+              aria-label="Refresh YouTube playlists"
+              title="Refresh YouTube library"
+              onClick={() => refreshYouTube()}
+            >
+              <Icon name="refresh" size={15} />
+            </button>
+            <button
+              className="icon-btn icon-btn--tiny"
+              aria-label="Disconnect Google account"
+              title="Disconnect Google"
+              onClick={() => disconnectYouTube()}
+            >
+              <Icon name="logout" size={15} />
+            </button>
+          </>
+        ) : (
+          <>
+            <span className="avatar">R</span>
+            <span className="sidebar__user">
+              <span>ReZen Engine</span>
+              <small>Master lossless · Guest</small>
+            </span>
+            <button
+              className={`icon-btn icon-btn--tiny ${state.panel === 'visuals' ? 'is-active' : ''}`.trim()}
+              aria-label="Background settings"
+              onClick={() => dispatch({ type: 'SET_PANEL', panel: state.panel === 'visuals' ? 'none' : 'visuals' })}
+            >
+              <Icon name="palette" size={16} />
+            </button>
+          </>
+        )}
       </div>
     </aside>
   );

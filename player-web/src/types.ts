@@ -12,6 +12,16 @@ export interface LyricLine {
   /** Start time in seconds. */
   t: number;
   text: string;
+  /** Optional word/syllable timings from YouLy+ (karaoke mode). */
+  words?: LyricWord[];
+}
+
+export interface LyricWord {
+  /** Start time in seconds. */
+  t: number;
+  /** Duration in seconds. */
+  d?: number;
+  text: string;
 }
 
 export interface Track {
@@ -79,6 +89,16 @@ export type ThemeId = 'aurora' | 'sunset' | 'noir' | 'mono';
 
 export type PanelTab = 'queue' | 'lyrics' | 'eq' | 'visuals';
 
-export type ProviderRoute = '' | '/p/qobuz' | '/p/tidal' | '/p/arcod' | '/p/monochrome';
+export type LyricsProviderChoice = 'auto' | 'youlyplus' | 'lrclib';
+
+export type FullscreenMode = 'closed' | 'player' | 'lyrics';
+
+export type ProviderRoute =
+  | ''
+  | '/p/qobuz'
+  | '/p/tidal'
+  | '/p/arcod'
+  | '/p/monochrome'
+  | '/p/ytmusic';
 
 export type QualityTier = 'LOSSLESS' | 'DOLBY_ATMOS' | 'HIGH' | 'LOW';

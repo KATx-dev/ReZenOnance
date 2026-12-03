@@ -16,7 +16,7 @@ const filters: Array<{ id: Filter; label: string }> = [
 ];
 
 export function LibraryView() {
-  const { state, playContext, navigate, likedTracks } = usePlayer();
+  const { state, playContext, navigate, likedTracks, connectYouTube, loadYouTubePlaylist, refreshYouTube } = usePlayer();
   const [filter, setFilter] = useState<Filter>('all');
   const likedIds = likedTracks.map((track) => track.id);
   const albums = getAllAlbums();
@@ -68,6 +68,71 @@ export function LibraryView() {
             </button>
           </div>
         </section>
+      ) : null}
+
+      {filter === 'all' || filter === 'playlists' ? (
+        <Section
+          title="YouTube Music"
+          subtitle={
+            state.youtube.status === 'connected'
+              ? `${state.youtube.name ?? 'Google account'} · liked videos and playlists via InnerTubeX`
+              : 'Sign in with Google to stream your liked videos and YouTube playlists.'
+          }
+          action={
+            state.youtube.status === 'connected' ? (
+              <button className="btn btn--ghost btn--sm" onClick={() => refreshYouTube()}>
+                <Icon name="refresh" size={14} />
+                Refresh
+              </button>
+            ) : null
+          }
+        >
+          {state.youtube.status === 'connected' ? (
+            <div className="card-grid">
+              {state.youtube.playlists.map((playlist) => (
+                <button
+                  key={playlist.id}
+                  className="card card--button"
+                  onClick={async () => {
+                    const ok = await loadYouTubePlaylist(playlist.id);
+                    if (ok) navigate({ kind: 'playlist', id: `yt-${playlist.id}` });
+                  }}
+                >
+                  <div className="card__art">
+                    <Cover
+                      hue={playlist.kind === 'liked' ? 348 : 200}
+                      hue2={playlist.kind === 'liked' ? 286 : 248}
+                      artworkURL={playlist.thumbnail}
+                      label={playlist.title}
+                      size="fill"
+                    />
+                    <span className="card__play">
+                      <Icon name={playlist.kind === 'liked' ? 'heartFilled' : 'youtube'} size={18} />
+                    </span>
+                  </div>
+                  <span className="card__title">{playlist.title}</span>
+                  <span className="card__meta">
+                    {playlist.kind === 'liked' ? 'Liked videos' : 'Playlist'} · {playlist.itemCount} videos
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="library-note yt-note">
+              <div className="yt-note__icon">
+                <Icon name="google" size={24} />
+              </div>
+              <div>
+                <h3>Connect your Google account</h3>
+                <p>Liked videos, your own playlists and YouTube Music search, streamed through InnerTubeX.</p>
+              </div>
+              <button className="btn btn--solid btn--sm" onClick={connectYouTube}>
+                <Icon name="youtube" size={15} />
+                Connect YouTube
+              </button>
+            </div>
+          )}
+        </Section>
       ) : null}
 
       {filter === 'all' || filter === 'playlists' ? (

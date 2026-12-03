@@ -21,7 +21,9 @@ import {
   type ApiPublicTrack,
 } from './data';
 import type {
+  FullscreenMode,
   LyricLine,
+  LyricsProviderChoice,
   PanelTab,
   Playlist,
   ProviderRoute,
@@ -31,8 +33,9 @@ import type {
   Track,
   View,
 } from './types';
+import { EQ_FREQUENCIES, dbToGain, filtersFromGains, gainsFromFilters, type EqFilter } from './autoeq';
 
-export const EQ_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
+export { EQ_FREQUENCIES };
 
 export const AUTOEQ_PRESETS: Record<string, { label: string; gains: number[] }> = {
   flat: { label: 'Flat Reference', gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
@@ -42,6 +45,23 @@ export const AUTOEQ_PRESETS: Record<string, { label: string; gains: number[] }> 
   bass: { label: 'Bass Boost', gains: [6.5, 5.5, 4.0, 2.0, 0.5, 0.0, 0.0, 0.5, 1.0, 1.0] },
   vocal: { label: 'Vocal Presence', gains: [-1.0, -1.0, 0.0, 1.0, 2.5, 3.5, 3.0, 2.0, 1.0, 0.5] },
 };
+
+export interface YouTubePlaylistSummary {
+  id: string;
+  title: string;
+  description?: string;
+  thumbnail?: string;
+  itemCount: number;
+  kind: 'playlist' | 'liked';
+}
+
+export interface YouTubeState {
+  status: 'idle' | 'loading' | 'connected' | 'disconnected';
+  name?: string;
+  avatar?: string;
+  playlists: YouTubePlaylistSummary[];
+  error?: string;
+}
 
 interface Toast {
   id: number;
@@ -72,6 +92,14 @@ export interface PlayerState {
   quality: QualityTier;
   eqPreset: string;
   eqGains: number[];
+  eqFilters: EqFilter[];
+  eqPreamp: number;
+  eqLabel: string;
+  lyricsProvider: LyricsProviderChoice;
+  lyricsStatus: 'idle' | 'loading' | 'ready' | 'none';
+  lyricsSource?: string;
+  fullscreen: FullscreenMode;
+  youtube: YouTubeState;
   catalogVersion: number;
   recentlyPlayedIds: string[];
   toast: Toast | null;
@@ -114,6 +142,14 @@ type Action =
   | { type: 'SET_QUALITY'; quality: QualityTier }
   | { type: 'SET_EQ_PRESET'; preset: string }
   | { type: 'SET_EQ_BAND'; band: number; gain: number }
+  | { type: 'SET_EQ_PROFILE'; profileId: string; preamp: number; filters: EqFilter[]; label: string }
+  | { type: 'SET_EQ_PREAMP'; value: number }
+  | { type: 'SET_EQ_FILTER'; index: number; gain: number }
+  | { type: 'SET_LYRICS_PROVIDER'; provider: LyricsProviderChoice }
+  | { type: 'SET_LYRICS_STATUS'; status: 'idle' | 'loading' | 'ready' | 'none'; source?: string }
+  | { type: 'SET_FULLSCREEN'; mode: FullscreenMode }
+  | { type: 'SET_YOUTUBE'; youtube: Partial<YouTubeState> }
+  | { type: 'ADD_SYSTEM_PLAYLISTS'; playlists: Playlist[] }
   | { type: 'TOAST'; text: string }
   | { type: 'DISMISS_TOAST' };
 
@@ -161,6 +197,13 @@ function initialState(): PlayerState {
     quality: 'LOSSLESS',
     eqPreset: 'flat',
     eqGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    eqFilters: filtersFromGains([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    eqPreamp: 0,
+    eqLabel: 'Flat Reference',
+    lyricsProvider: 'auto',
+    lyricsStatus: 'idle',
+    fullscreen: 'closed',
+    youtube: { status: 'idle', playlists: [] },
     catalogVersion: 0,
     recentlyPlayedIds: [],
     toast: null,
@@ -182,6 +225,10 @@ function initialState(): PlayerState {
         | 'quality'
         | 'eqPreset'
         | 'eqGains'
+        | 'eqFilters'
+        | 'eqPreamp'
+        | 'eqLabel'
+        | 'lyricsProvider'
         | 'recentlyPlayedIds'
       > & { storedTracks?: Track[] }
     >;
@@ -222,6 +269,13 @@ function initialState(): PlayerState {
         Array.isArray(saved.eqGains) && saved.eqGains.length === 10
           ? saved.eqGains
           : base.eqGains,
+      eqFilters: normalizeStoredFilters(saved.eqFilters, saved.eqGains) ?? base.eqFilters,
+      eqPreamp: typeof saved.eqPreamp === 'number' && Number.isFinite(saved.eqPreamp) ? clamp(saved.eqPreamp, -24, 12) : 0,
+      eqLabel: typeof saved.eqLabel === 'string' && saved.eqLabel.trim() ? saved.eqLabel : base.eqLabel,
+      lyricsProvider:
+        saved.lyricsProvider === 'youlyplus' || saved.lyricsProvider === 'lrclib' || saved.lyricsProvider === 'auto'
+          ? saved.lyricsProvider
+          : 'auto',
       recentlyPlayedIds: Array.isArray(saved.recentlyPlayedIds)
         ? saved.recentlyPlayedIds
         : base.recentlyPlayedIds,
@@ -229,6 +283,23 @@ function initialState(): PlayerState {
   } catch {
     return base;
   }
+}
+
+function normalizeStoredFilters(value: unknown, legacyGains?: unknown): EqFilter[] | null {
+  if (Array.isArray(value) && value.length > 0 && value.length <= 16) {
+    const filters: EqFilter[] = [];
+    for (const raw of value) {
+      if (!raw || typeof raw !== 'object') return null;
+      const item = raw as Partial<EqFilter>;
+      if ((item.type !== 'PK' && item.type !== 'LSC' && item.type !== 'HSC') || !Number.isFinite(item.f) || !Number.isFinite(item.g) || !Number.isFinite(item.q)) {
+        return null;
+      }
+      filters.push({ type: item.type, f: Number(item.f), g: Number(item.g), q: Number(item.q) });
+    }
+    return filters;
+  }
+  if (Array.isArray(legacyGains) && legacyGains.length === 10) return filtersFromGains(legacyGains as number[]);
+  return null;
 }
 
 function currentId(state: PlayerState): string | null {
@@ -512,12 +583,60 @@ function reducer(state: PlayerState, action: Action): PlayerState {
       return { ...state, quality: action.quality };
     case 'SET_EQ_PRESET': {
       const profile = AUTOEQ_PRESETS[action.preset] ?? AUTOEQ_PRESETS.flat!;
-      return { ...state, eqPreset: action.preset, eqGains: [...profile.gains] };
+      return {
+        ...state,
+        eqPreset: action.preset,
+        eqGains: [...profile.gains],
+        eqFilters: filtersFromGains(profile.gains),
+        eqPreamp: 0,
+        eqLabel: profile.label,
+      };
     }
     case 'SET_EQ_BAND': {
       const next = [...state.eqGains];
       next[action.band] = clamp(action.gain, -12, 12);
-      return { ...state, eqPreset: 'custom', eqGains: next };
+      const filters = filtersFromGains(next);
+      return { ...state, eqPreset: 'custom', eqGains: next, eqFilters: filters, eqLabel: 'Custom 10-band' };
+    }
+    case 'SET_EQ_PROFILE': {
+      return {
+        ...state,
+        eqPreset: action.profileId,
+        eqFilters: action.filters.map((filter) => ({ ...filter })),
+        eqPreamp: clamp(action.preamp, -30, 12),
+        eqGains: gainsFromFilters(action.filters),
+        eqLabel: action.label,
+      };
+    }
+    case 'SET_EQ_PREAMP':
+      return { ...state, eqPreamp: clamp(action.value, -30, 12) };
+    case 'SET_EQ_FILTER': {
+      const filters = state.eqFilters.map((filter, index) =>
+        index === action.index ? { ...filter, g: clamp(action.gain, -18, 18) } : filter,
+      );
+      return {
+        ...state,
+        eqFilters: filters,
+        eqGains: gainsFromFilters(filters),
+        eqPreset: 'custom',
+        eqLabel: state.eqLabel === 'Flat Reference' ? 'Custom parametric' : state.eqLabel,
+      };
+    }
+    case 'SET_LYRICS_PROVIDER':
+      return { ...state, lyricsProvider: action.provider, lyricsStatus: 'idle', lyricsSource: undefined };
+    case 'SET_LYRICS_STATUS':
+      return { ...state, lyricsStatus: action.status, lyricsSource: action.source };
+    case 'SET_FULLSCREEN':
+      return { ...state, fullscreen: action.mode };
+    case 'SET_YOUTUBE':
+      return { ...state, youtube: { ...state.youtube, ...action.youtube } };
+    case 'ADD_SYSTEM_PLAYLISTS': {
+      const existing = new Map(state.playlists.map((playlist) => [playlist.id, playlist]));
+      for (const playlist of action.playlists) {
+        const previous = existing.get(playlist.id);
+        existing.set(playlist.id, previous ? { ...playlist, trackIds: previous.trackIds } : playlist);
+      }
+      return { ...state, playlists: Array.from(existing.values()) };
     }
     case 'TOAST':
       return { ...state, toast: { id: Date.now(), text: action.text } };
@@ -526,22 +645,6 @@ function reducer(state: PlayerState, action: Action): PlayerState {
     default:
       return state;
   }
-}
-
-function parseLrc(lrc: string): LyricLine[] {
-  const lines: LyricLine[] = [];
-  for (const rawLine of lrc.split('\n')) {
-    const match = /^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$/.exec(rawLine.trim());
-    if (!match) continue;
-    const min = Number(match[1]);
-    const sec = Number(match[2]);
-    const frac = match[3] ? Number(`0.${match[3]}`) : 0;
-    const text = match[4]?.trim();
-    if (text) {
-      lines.push({ t: min * 60 + sec + frac, text });
-    }
-  }
-  return lines.sort((a, b) => a.t - b.t);
 }
 
 export interface PlayerApi {
@@ -563,6 +666,11 @@ export interface PlayerApi {
   toggleLike: (id: string) => void;
   toast: (text: string) => void;
   searchRemote: (query: string) => Promise<Track[]>;
+  refreshYouTube: () => Promise<void>;
+  loadYouTubePlaylist: (playlistId: string) => Promise<boolean>;
+  connectYouTube: () => void;
+  disconnectYouTube: () => Promise<void>;
+  setFullscreen: (mode: FullscreenMode) => void;
 }
 
 const PlayerContext = createContext<PlayerApi | null>(null);
@@ -573,7 +681,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const sourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const preampRef = useRef<GainNode | null>(null);
   const eqFiltersRef = useRef<BiquadFilterNode[]>([]);
+  const eqSignatureRef = useRef('');
   const activeTrackKeyRef = useRef<string>('');
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -588,6 +699,48 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return audioRef.current;
   }, []);
 
+  /** Build or update the parametric AutoEQ chain: source → preamp → filters → out. */
+  const applyEqChain = useCallback(() => {
+    const ctx = audioCtxRef.current;
+    const source = sourceRef.current;
+    if (!ctx || !source) return;
+    if (!preampRef.current) preampRef.current = ctx.createGain();
+    const preamp = preampRef.current;
+    const current = stateRef.current;
+    preamp.gain.setTargetAtTime(dbToGain(current.eqPreamp), ctx.currentTime, 0.03);
+
+    const filters = current.eqFilters;
+    const signature = filters.map((filter) => `${filter.type}:${filter.f}:${filter.q.toFixed(2)}`).join('|');
+
+    if (signature === eqSignatureRef.current) {
+      eqFiltersRef.current.forEach((node, index) => {
+        node.gain.setTargetAtTime(filters[index]?.g ?? 0, ctx.currentTime, 0.03);
+      });
+      return;
+    }
+
+    eqSignatureRef.current = signature;
+    for (const node of eqFiltersRef.current) {
+      try { node.disconnect(); } catch {}
+    }
+    try { source.disconnect(); } catch {}
+    try { preamp.disconnect(); } catch {}
+
+    source.connect(preamp);
+    let prev: AudioNode = preamp;
+    eqFiltersRef.current = filters.map((filter) => {
+      const node = ctx.createBiquadFilter();
+      node.type = filter.type === 'LSC' ? 'lowshelf' : filter.type === 'HSC' ? 'highshelf' : 'peaking';
+      node.frequency.value = clamp(filter.f, 10, 24000);
+      node.Q.value = clamp(filter.q, 0.1, 18);
+      node.gain.value = clamp(filter.g, -24, 24);
+      prev.connect(node);
+      prev = node;
+      return node;
+    });
+    prev.connect(ctx.destination);
+  }, []);
+
   const initWebAudioEq = useCallback(() => {
     const el = ensureAudioEngine();
     if (!el || audioCtxRef.current) return;
@@ -595,35 +748,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
-      const source = ctx.createMediaElementSource(el);
-      let prev: AudioNode = source;
-      const filters = EQ_FREQUENCIES.map((freq, idx) => {
-        const filter = ctx.createBiquadFilter();
-        filter.type = idx === 0 ? 'lowshelf' : idx === EQ_FREQUENCIES.length - 1 ? 'highshelf' : 'peaking';
-        if (filter.type === 'peaking') filter.Q.value = 1.4;
-        filter.frequency.value = freq;
-        filter.gain.value = stateRef.current.eqGains[idx] ?? 0;
-        prev.connect(filter);
-        prev = filter;
-        return filter;
-      });
-      prev.connect(ctx.destination);
       audioCtxRef.current = ctx;
-      eqFiltersRef.current = filters;
+      sourceRef.current = ctx.createMediaElementSource(el);
+      eqSignatureRef.current = '';
+      applyEqChain();
     } catch {
       // Fallback safely to native audio if Web Audio restricted
     }
-  }, [ensureAudioEngine]);
+  }, [applyEqChain, ensureAudioEngine]);
 
-  // Apply EQ gains live to BiquadFilter chain
+  // Apply AutoEQ preamp / filter changes live to the biquad chain
   useEffect(() => {
-    const ctx = audioCtxRef.current;
-    eqFiltersRef.current.forEach((filter, idx) => {
-      const gain = state.eqGains[idx] ?? 0;
-      if (ctx) filter.gain.setTargetAtTime(gain, ctx.currentTime, 0.04);
-      else filter.gain.value = gain;
-    });
-  }, [state.eqGains]);
+    applyEqChain();
+  }, [state.eqFilters, state.eqPreamp, applyEqChain]);
 
   // Bind HTML5 Audio events once
   useEffect(() => {
@@ -768,41 +905,51 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         tryPlayUrl(proxyEndpoint, null);
       });
 
-    // Best-effort LRC lyrics lookup when none cached on track
-    if (currentTrack.lyrics.length === 0) {
-      const lrcQs = new URLSearchParams({
-        track_name: currentTrack.title,
-        artist_name: currentTrack.artist,
-      });
-      fetch(`https://lrclib.net/api/get?${lrcQs.toString()}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: { syncedLyrics?: string; plainLyrics?: string } | null) => {
-          if (cancelled || !data) return;
-          if (data.syncedLyrics) {
-            const parsed = parseLrc(data.syncedLyrics);
-            if (parsed.length > 0) {
-              setTrackLyrics(currentTrack.id, parsed);
-              dispatch({ type: 'BUMP_CATALOG' });
-            }
-          } else if (data.plainLyrics) {
-            const plain = data.plainLyrics
-              .split('\n')
-              .map((line) => line.trim())
-              .filter(Boolean)
-              .map((text, idx) => ({ t: idx * 5, text }));
-            if (plain.length > 0) {
-              setTrackLyrics(currentTrack.id, plain);
-              dispatch({ type: 'BUMP_CATALOG' });
-            }
-          }
-        })
-        .catch(() => {});
-    }
-
     return () => {
       cancelled = true;
     };
   }, [currentTrack?.id, state.isPlaying, state.providerRoute, state.quality, ensureAudioEngine, initWebAudioEq]);
+
+  // Lyrics: YouLy+ (word-synced) first, LRCLIB fallback, via /api/lyrics
+  const lyricsKeyRef = useRef('');
+  useEffect(() => {
+    const track = currentTrack;
+    if (!track) return;
+    const key = `${track.id}|${state.lyricsProvider}`;
+    if (lyricsKeyRef.current === key) return;
+    lyricsKeyRef.current = key;
+
+    let cancelled = false;
+    dispatch({ type: 'SET_LYRICS_STATUS', status: 'loading' });
+    const qs = new URLSearchParams({
+      title: track.title,
+      artist: track.artist,
+      provider: state.lyricsProvider,
+    });
+    if (track.album) qs.set('album', track.album);
+    if (track.duration > 0) qs.set('duration', String(Math.round(track.duration)));
+
+    fetch(`/api/lyrics?${qs.toString()}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { lines?: LyricLine[]; source?: string; synced?: boolean } | null) => {
+        if (cancelled) return;
+        const lines = Array.isArray(data?.lines) ? data.lines : [];
+        setTrackLyrics(track.id, lines);
+        dispatch({ type: 'BUMP_CATALOG' });
+        dispatch({
+          type: 'SET_LYRICS_STATUS',
+          status: lines.length > 0 ? 'ready' : 'none',
+          source: data?.source ?? (data?.lines ? 'Lyrics' : undefined),
+        });
+      })
+      .catch(() => {
+        if (!cancelled) dispatch({ type: 'SET_LYRICS_STATUS', status: 'none' });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack?.id, state.lyricsProvider]);
 
   const searchRemote = useCallback(
     async (query: string): Promise<Track[]> => {
@@ -864,7 +1011,50 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        // 3. Handle deep link URL params (?id=...&title=...&artist=... or ?q=...)
+        // 3. YouTube Music library (InnerTubeX + Google OAuth)
+        const ytStatus = await fetch('/api/youtube/status')
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        if (alive && ytStatus?.connected) {
+          const yt = await fetch('/api/youtube/playlists')
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+          if (alive) {
+            const playlists: YouTubePlaylistSummary[] = Array.isArray(yt?.playlists)
+              ? yt.playlists.filter((p: YouTubePlaylistSummary) => p && typeof p.id === 'string')
+              : [];
+            dispatch({
+              type: 'SET_YOUTUBE',
+              youtube: {
+                status: 'connected',
+                name: ytStatus.user?.name,
+                avatar: ytStatus.user?.avatar,
+                playlists,
+                error: yt?.error,
+              },
+            });
+            if (playlists.length > 0) {
+              dispatch({
+                type: 'ADD_SYSTEM_PLAYLISTS',
+                playlists: playlists.map((playlist, index) => ({
+                  id: `yt-${playlist.id}`,
+                  name: playlist.title,
+                  description:
+                    playlist.kind === 'liked'
+                      ? 'Your YouTube liked videos, streamed through InnerTubeX.'
+                      : `YouTube Music playlist · ${playlist.itemCount} videos`,
+                  trackIds: [],
+                  hue: (196 + index * 26) % 360,
+                  hue2: (252 + index * 26) % 360,
+                })),
+              });
+            }
+          }
+        } else if (alive && ytStatus) {
+          dispatch({ type: 'SET_YOUTUBE', youtube: { status: 'disconnected', playlists: [] } });
+        }
+
+        // 4. Handle deep link URL params (?id=...&title=...&artist=... or ?q=...)
         if (alive && typeof window !== 'undefined') {
           const params = new URLSearchParams(window.location.search);
           const deepId = params.get('id');
@@ -919,6 +1109,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           quality: state.quality,
           eqPreset: state.eqPreset,
           eqGains: state.eqGains,
+          eqFilters: state.eqFilters,
+          eqPreamp: state.eqPreamp,
+          eqLabel: state.eqLabel,
+          lyricsProvider: state.lyricsProvider,
           recentlyPlayedIds: state.recentlyPlayedIds,
           storedTracks: exportRegisteredTracks(persistIds).slice(0, 200),
         }),
@@ -937,8 +1131,92 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     state.quality,
     state.eqPreset,
     state.eqGains,
+    state.eqFilters,
+    state.eqPreamp,
+    state.eqLabel,
+    state.lyricsProvider,
     state.recentlyPlayedIds,
   ]);
+
+  const refreshYouTube = useCallback(async () => {
+    dispatch({ type: 'SET_YOUTUBE', youtube: { status: 'loading' } });
+    const status = await fetch('/api/youtube/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null);
+    if (!status?.connected) {
+      dispatch({ type: 'SET_YOUTUBE', youtube: { status: 'disconnected', playlists: [] } });
+      return;
+    }
+    const data = await fetch('/api/youtube/playlists')
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null);
+    const playlists: YouTubePlaylistSummary[] = Array.isArray(data?.playlists) ? data.playlists : [];
+    dispatch({
+      type: 'SET_YOUTUBE',
+      youtube: {
+        status: 'connected',
+        name: status.user?.name,
+        avatar: status.user?.avatar,
+        playlists,
+        error: data?.error,
+      },
+    });
+    if (playlists.length > 0) {
+      dispatch({
+        type: 'ADD_SYSTEM_PLAYLISTS',
+        playlists: playlists.map((playlist, index) => ({
+          id: `yt-${playlist.id}`,
+          name: playlist.title,
+          description:
+            playlist.kind === 'liked'
+              ? 'Your YouTube liked videos, streamed through InnerTubeX.'
+              : `YouTube Music playlist · ${playlist.itemCount} videos`,
+          trackIds: [],
+          hue: (196 + index * 26) % 360,
+          hue2: (252 + index * 26) % 360,
+        })),
+      });
+    }
+  }, []);
+
+  const loadYouTubePlaylist = useCallback(async (playlistId: string): Promise<boolean> => {
+    const res = await fetch(`/api/youtube/playlists/${encodeURIComponent(playlistId)}`).catch(() => null);
+    if (!res || !res.ok) {
+      const message = res?.status === 401
+        ? 'YouTube session expired — sign in with Google again.'
+        : 'Could not load this YouTube playlist.';
+      dispatch({ type: 'TOAST', text: message });
+      if (res?.status === 401) dispatch({ type: 'SET_YOUTUBE', youtube: { status: 'disconnected' } });
+      return false;
+    }
+    const data = (await res.json()) as { tracks?: ApiPublicTrack[]; title?: string };
+    const tracks = registerApiTracks(data.tracks ?? []);
+    const ids = tracks.map((track) => track.id);
+    dispatch({ type: 'SET_PROVIDER_ROUTE', route: '/p/ytmusic' });
+    dispatch({ type: 'SYNC_SYSTEM_PLAYLIST', playlistId: `yt-${playlistId}`, trackIds: ids });
+    dispatch({ type: 'BUMP_CATALOG' });
+    dispatch({
+      type: 'TOAST',
+      text: ids.length > 0 ? `${ids.length} YouTube tracks ready · InnerTubeX` : 'This YouTube playlist is empty.',
+    });
+    return ids.length > 0;
+  }, []);
+
+  const connectYouTube = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const next = `${window.location.pathname}${window.location.search}`;
+    window.location.assign(`/api/auth/google/login?youtube=1&next=${encodeURIComponent(next)}`);
+  }, []);
+
+  const disconnectYouTube = useCallback(async () => {
+    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    dispatch({ type: 'SET_YOUTUBE', youtube: { status: 'disconnected', playlists: [] } });
+    dispatch({ type: 'TOAST', text: 'Disconnected Google account' });
+  }, []);
+
+  const setFullscreen = useCallback((mode: FullscreenMode) => {
+    dispatch({ type: 'SET_FULLSCREEN', mode });
+  }, []);
 
   const currentPlaylist = useMemo(
     () => state.playlists.find((p) => state.view.kind === 'playlist' && p.id === state.view.id) ?? null,
@@ -991,6 +1269,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       toggleLike,
       toast,
       searchRemote,
+      refreshYouTube,
+      loadYouTubePlaylist,
+      connectYouTube,
+      disconnectYouTube,
+      setFullscreen,
     }),
     [
       state,
@@ -1010,6 +1293,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       toggleLike,
       toast,
       searchRemote,
+      refreshYouTube,
+      loadYouTubePlaylist,
+      connectYouTube,
+      disconnectYouTube,
+      setFullscreen,
     ],
   );
 

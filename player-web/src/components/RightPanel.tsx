@@ -1,7 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { formatTime, getTrack } from '../data';
-import { AUTOEQ_PRESETS, EQ_FREQUENCIES, usePlayer } from '../store';
-import type { PanelTab, ProviderRoute, QualityTier, ThemeId } from '../types';
+import { AUTOEQ_PRESETS, usePlayer } from '../store';
+import {
+  AUTOEQ_CATEGORY_LABELS,
+  filterLabel,
+  formatFrequency,
+  parseParametricEq,
+  searchAutoEqProfiles,
+  type AutoEqCategory,
+  type AutoEqProfile,
+} from '../autoeq';
+import type { LyricLine, LyricsProviderChoice, PanelTab, ProviderRoute, QualityTier, ThemeId } from '../types';
 import { Cover, Equalizer } from './Cover';
 import { Icon, type IconName } from './Icon';
 
@@ -198,8 +207,46 @@ function QueueTab() {
   );
 }
 
+const LYRICS_PROVIDERS: Array<{ id: LyricsProviderChoice; label: string; hint: string }> = [
+  { id: 'auto', label: 'Auto', hint: 'YouLy+ first, then LRCLIB' },
+  { id: 'youlyplus', label: 'YouLy+', hint: 'Word-by-word synced lyrics' },
+  { id: 'lrclib', label: 'LRCLIB', hint: 'Crowdsourced line-synced lyrics' },
+];
+
+function lyricLineClass(index: number, activeIndex: number): string {
+  return ['lyrics__line', index === activeIndex ? 'is-active' : '', index < activeIndex ? 'is-past' : '']
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function WordSyncedLine({
+  line,
+  elapsed,
+  active,
+}: {
+  line: LyricLine;
+  elapsed: number;
+  active: boolean;
+}) {
+  if (!active || !line.words || line.words.length === 0) {
+    return <>{line.text}</>;
+  }
+  return (
+    <>
+      {line.words.map((word, index) => (
+        <span
+          key={`${word.t}-${index}`}
+          className={`lyrics__word ${word.t <= elapsed ? 'is-sung' : ''}`.trim()}
+        >
+          {word.text}
+        </span>
+      ))}
+    </>
+  );
+}
+
 function LyricsTab() {
-  const { state, currentTrack, seek } = usePlayer();
+  const { state, dispatch, currentTrack, seek, setFullscreen } = usePlayer();
   const activeRef = useRef<HTMLButtonElement>(null);
 
   const activeIndex = currentTrack
@@ -219,6 +266,15 @@ function LyricsTab() {
     );
   }
 
+  const statusText =
+    state.lyricsStatus === 'loading'
+      ? 'Searching YouLy+ and LRCLIB…'
+      : state.lyricsStatus === 'none'
+        ? 'No lyrics indexed for this track.'
+        : state.lyricsStatus === 'ready'
+          ? `Synced via ${state.lyricsSource ?? 'lyrics provider'}`
+          : '';
+
   return (
     <div className="panel__section">
       <div className="lyrics-head">
@@ -229,31 +285,50 @@ function LyricsTab() {
         </div>
       </div>
 
-      <div className="lyrics" aria-live="polite">
+      <div className="lyrics-providers" role="group" aria-label="Lyrics provider">
+        {LYRICS_PROVIDERS.map((provider) => (
+          <button
+            key={provider.id}
+            className={`eq-pill ${state.lyricsProvider === provider.id ? 'is-active' : ''}`.trim()}
+            title={provider.hint}
+            onClick={() => dispatch({ type: 'SET_LYRICS_PROVIDER', provider: provider.id })}
+          >
+            {provider.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="lyrics">
         {currentTrack.lyrics.length === 0 ? (
-          <p className="empty-note">Searching LRCLIB for synced lyrics, or none indexed for this track.</p>
+          <p className="empty-note">{statusText || 'Searching for synced lyrics…'}</p>
         ) : (
           currentTrack.lyrics.map((line, index) => (
             <button
               key={`${line.t}-${index}`}
               ref={index === activeIndex ? activeRef : undefined}
-              className={[
-                'lyrics__line',
-                index === activeIndex ? 'is-active' : '',
-                index < activeIndex ? 'is-past' : '',
-              ]
-                .filter(Boolean)
-                .join(' ')}
+              className={lyricLineClass(index, activeIndex)}
               onClick={() => seek(line.t)}
             >
-              {line.text}
+              <WordSyncedLine line={line} elapsed={state.elapsed} active={index === activeIndex} />
             </button>
           ))
         )}
       </div>
 
+      {currentTrack.lyrics.length > 0 ? (
+        <div className="lyrics-meta">
+          <span>{statusText}</span>
+          {currentTrack.lyrics.some((line) => line.words?.length) ? <span className="badge">Word sync</span> : null}
+        </div>
+      ) : null}
+
+      <button className="btn btn--ghost btn--sm lyrics-fullscreen-btn" onClick={() => setFullscreen('lyrics')}>
+        <Icon name="expand" size={15} />
+        Fullscreen lyrics
+      </button>
+
       <p className="panel__footnote">
-        Synced lyrics powered by <code>/api/lyrics</code> via LRCLIB. Click any line to seek.
+        YouLy+ (LyricsPlus) provides word-level timing; LRCLIB is the automatic fallback. Click any line to seek.
       </p>
     </div>
   );
@@ -265,6 +340,7 @@ const ROUTES: Array<{ route: ProviderRoute; label: string; sub: string }> = [
   { route: '/p/tidal', label: 'Direct Tidal', sub: 'Force /p/tidal Hi-Res & Dolby Atmos pool' },
   { route: '/p/arcod', label: 'Arcod Split', sub: 'Force /p/arcod hi-res mirror' },
   { route: '/p/monochrome', label: 'Monochrome Split', sub: 'Force /p/monochrome FLAC cluster' },
+  { route: '/p/ytmusic', label: 'YouTube Music', sub: 'InnerTubeX search, streams and your Google library' },
 ];
 
 const QUALITIES: Array<{ tier: QualityTier; label: string }> = [
@@ -274,19 +350,54 @@ const QUALITIES: Array<{ tier: QualityTier; label: string }> = [
   { tier: 'LOW', label: 'Data Saver' },
 ];
 
-function formatHz(hz: number): string {
-  return hz >= 1000 ? `${hz / 1000}k` : `${hz}`;
-}
+const EQ_CATEGORIES: Array<AutoEqCategory | 'all'> = ['all', 'over-ear', 'in-ear', 'earbud'];
 
 function EqTab() {
   const { state, dispatch } = usePlayer();
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<AutoEqCategory | 'all'>('all');
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importError, setImportError] = useState('');
+
+  const results = useMemo(() => searchAutoEqProfiles(query, category), [query, category]);
+  const activeProfile = results.find((profile) => profile.id === state.eqPreset) ?? null;
+
+  const applyProfile = (profile: AutoEqProfile) => {
+    dispatch({
+      type: 'SET_EQ_PROFILE',
+      profileId: profile.id,
+      preamp: profile.preamp,
+      filters: profile.filters,
+      label: `${profile.name} · AutoEQ`,
+    });
+  };
+
+  const applyImport = () => {
+    const parsed = parseParametricEq(importText);
+    if (!parsed) {
+      setImportError('No AutoEQ filters found. Paste a ParametricEQ.txt file.');
+      return;
+    }
+    dispatch({
+      type: 'SET_EQ_PROFILE',
+      profileId: parsed.id,
+      preamp: parsed.preamp,
+      filters: parsed.filters,
+      label: `Imported · ${parsed.filters.length} filters`,
+    });
+    setImportError('');
+    setImportText('');
+    setImportOpen(false);
+  };
 
   return (
     <div className="panel__section">
       <div>
         <h2 className="panel__title">AutoEQ &amp; Engine</h2>
         <p className="panel__copy">
-          10-band Web Audio biquad equalizer and lossless addon route selector.
+          Full parametric AutoEQ: {searchAutoEqProfiles('', 'all').length} measured headphone profiles, preamp
+          compensation and a live biquad chain.
         </p>
       </div>
 
@@ -322,7 +433,107 @@ function EqTab() {
       </div>
 
       <div className="eq-block">
-        <span className="eyebrow">AutoEQ Target Curve</span>
+        <div className="panel__row">
+          <span className="eyebrow">AutoEQ Headphone Profiles</span>
+          <button
+            className="text-btn"
+            onClick={() => dispatch({ type: 'SET_EQ_PRESET', preset: 'flat' })}
+            title="Reset to flat"
+          >
+            Reset
+          </button>
+        </div>
+        <label className="eq-search">
+          <Icon name="search" size={14} />
+          <input
+            type="search"
+            value={query}
+            placeholder="Search headphones or IEMs…"
+            onChange={(event) => setQuery(event.target.value)}
+            aria-label="Search AutoEQ profiles"
+          />
+        </label>
+        <div className="eq-pills eq-pills--wrap">
+          {EQ_CATEGORIES.map((item) => (
+            <button
+              key={item}
+              className={`eq-pill ${category === item ? 'is-active' : ''}`.trim()}
+              onClick={() => setCategory(item)}
+            >
+              {AUTOEQ_CATEGORY_LABELS[item]}
+            </button>
+          ))}
+        </div>
+
+        <div className="autoeq-list" role="listbox" aria-label="AutoEQ profiles">
+          {results.length === 0 ? <p className="empty-note">No profiles match that search.</p> : null}
+          {results.map((profile) => (
+            <button
+              key={profile.id}
+              role="option"
+              aria-selected={state.eqPreset === profile.id}
+              className={`autoeq-item ${state.eqPreset === profile.id ? 'is-active' : ''}`.trim()}
+              onClick={() => applyProfile(profile)}
+            >
+              <span className="autoeq-item__name">{profile.name}</span>
+              <span className="autoeq-item__meta">
+                {AUTOEQ_CATEGORY_LABELS[profile.category]} · {profile.filters.length} filters · {profile.preamp} dB
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="eq-current">
+        <div className="eq-current__head">
+          <div>
+            <span className="eyebrow">Active correction</span>
+            <h3>{state.eqLabel}</h3>
+          </div>
+          <span className="badge">{state.eqFilters.length} bands</span>
+        </div>
+
+        <div className="eq-band">
+          <span className="eq-band__freq">Preamp</span>
+          <input
+            type="range"
+            className="slider"
+            min={-24}
+            max={12}
+            step={0.1}
+            value={state.eqPreamp}
+            aria-label="AutoEQ preamp"
+            onChange={(event) => dispatch({ type: 'SET_EQ_PREAMP', value: Number(event.target.value) })}
+            style={{ '--progress': `${((state.eqPreamp + 24) / 36) * 100}%` } as CSSProperties}
+          />
+          <span className="eq-band__val">{state.eqPreamp > 0 ? `+${state.eqPreamp}` : state.eqPreamp} dB</span>
+        </div>
+
+        <div className="eq-bands">
+          {state.eqFilters.map((filter, index) => (
+            <div key={`${filter.type}-${filter.f}-${index}`} className="eq-band">
+              <span className="eq-band__freq" title={filterLabel(filter)}>
+                {formatFrequency(filter.f)}
+              </span>
+              <input
+                type="range"
+                className="slider"
+                min={-18}
+                max={18}
+                step={0.1}
+                value={filter.g}
+                aria-label={`${formatFrequency(filter.f)} gain`}
+                onChange={(event) => dispatch({ type: 'SET_EQ_FILTER', index, gain: Number(event.target.value) })}
+                style={{ '--progress': `${((filter.g + 18) / 36) * 100}%` } as CSSProperties}
+              />
+              <span className="eq-band__val">{filter.g > 0 ? `+${filter.g}` : filter.g} dB</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="eq-block">
+        <span className="eyebrow">Target Curves</span>
         <div className="eq-pills">
           {Object.entries(AUTOEQ_PRESETS).map(([key, preset]) => (
             <button
@@ -336,32 +547,38 @@ function EqTab() {
         </div>
       </div>
 
-      <div className="eq-bands">
-        {EQ_FREQUENCIES.map((freq, idx) => {
-          const val = state.eqGains[idx] ?? 0;
-          return (
-            <div key={freq} className="eq-band">
-              <span className="eq-band__freq">{formatHz(freq)}Hz</span>
-              <input
-                type="range"
-                className="slider"
-                min={-12}
-                max={12}
-                step={0.5}
-                value={val}
-                aria-label={`${formatHz(freq)}Hz gain`}
-                onChange={(e) => dispatch({ type: 'SET_EQ_BAND', band: idx, gain: Number(e.target.value) })}
-                style={{ '--progress': `${((val + 12) / 24) * 100}%` } as React.CSSProperties}
-              />
-              <span className="eq-band__val">{val > 0 ? `+${val}` : val} dB</span>
-            </div>
-          );
-        })}
+      <div className="eq-block">
+        <button className="text-btn" onClick={() => setImportOpen((open) => !open)}>
+          {importOpen ? 'Hide AutoEQ import' : 'Import ParametricEQ.txt'}
+        </button>
+        {importOpen ? (
+          <div className="eq-import">
+            <textarea
+              value={importText}
+              onChange={(event) => setImportText(event.target.value)}
+              placeholder={'Preamp: -6.3 dB\nFilter 1: ON PK Fc 125 Hz Gain -2.7 dB Q 0.55'}
+              rows={5}
+              aria-label="AutoEQ ParametricEQ text"
+            />
+            {importError ? <p className="eq-import__error">{importError}</p> : null}
+            <button className="btn btn--solid btn--sm" onClick={applyImport} disabled={!importText.trim()}>
+              Apply correction
+            </button>
+          </div>
+        ) : null}
       </div>
 
-      <p className="panel__footnote">
-        Automatic failover routes CORS-locked streams through <code>/stream/:id/audio</code> so EQ DSP remains live.
-      </p>
+      {activeProfile ? (
+        <p className="panel__footnote">
+          {activeProfile.name} · {activeProfile.source} measurement · preamp {activeProfile.preamp} dB. Filters run
+          in the Web Audio graph, so they apply to every source including the YouTube proxy.
+        </p>
+      ) : (
+        <p className="panel__footnote">
+          Profiles from the AutoEQ project (oratory1990 measurements). Everything is applied client-side through
+          biquad filters and a preamp stage.
+        </p>
+      )}
     </div>
   );
 }
@@ -433,7 +650,10 @@ function VisualsTab() {
             <kbd>Shift</kbd> + <kbd>←</kbd>/<kbd>→</kbd> previous / next
           </li>
           <li>
-            <kbd>L</kbd> lyrics · <kbd>Q</kbd> queue · <kbd>E</kbd> eq · <kbd>M</kbd> mute
+            <kbd>F</kbd> fullscreen player · <kbd>Shift</kbd>+<kbd>F</kbd> fullscreen lyrics
+          </li>
+          <li>
+            <kbd>Esc</kbd> close fullscreen · <kbd>L</kbd> lyrics · <kbd>Q</kbd> queue · <kbd>E</kbd> eq
           </li>
           <li>
             <kbd>/</kbd> focus search

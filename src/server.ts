@@ -43,7 +43,17 @@ import {
   getDiscordAuthUrl,
   exchangeDiscordCode,
   fetchDiscordProfile,
+  GOOGLE_BASE_SCOPES,
+  YOUTUBE_READONLY_SCOPE,
 } from './auth.js';
+import { YouTubeMusicProvider } from './innertube.js';
+import { fetchLyrics, type LyricsProviderChoice } from './lyrics.js';
+import {
+  refreshGoogleAccessToken,
+  listYouTubePlaylists,
+  getLikedVideos,
+  getPlaylistItems,
+} from './youtube.js';
 import { AddonDatabase } from './db.js';
 import type { QobuzProvider, Quality, PublicTrack } from './types.js';
 
@@ -212,6 +222,62 @@ function resolveTracker(cookieValue?: string, zombieValue?: string, headerZombie
   return randomBytes(24).toString('hex');
 }
 
+function normalizeReturnPath(value?: string): string | null {
+  if (!value || typeof value !== 'string') return null;
+  if (!value.startsWith('/') || value.startsWith('//')) return null;
+  return value.slice(0, 512);
+}
+
+const youtubeTokenCache = new Map<string, { token: string; expiresAt: number }>();
+
+async function getYouTubeAccessToken(request: any): Promise<string | null> {
+  const refreshToken = request.cookies['__rz_g_rt'];
+  if (!refreshToken || !config.googleClientId || !config.googleClientSecret) return null;
+  const cacheKey = Buffer.from(refreshToken).toString('base64url').slice(0, 40);
+  const cached = youtubeTokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() + 30_000) return cached.token;
+  try {
+    const refreshed = await refreshGoogleAccessToken({
+      refreshToken,
+      clientId: config.googleClientId,
+      clientSecret: config.googleClientSecret,
+    });
+    youtubeTokenCache.set(cacheKey, {
+      token: refreshed.accessToken,
+      expiresAt: Date.now() + Math.max(60, refreshed.expiresIn) * 1000,
+    });
+    return refreshed.accessToken;
+  } catch {
+    youtubeTokenCache.delete(cacheKey);
+    return null;
+  }
+}
+
+function toYouTubePublicTracks(
+  videos: Array<{ videoId: string; title: string; artist?: string; album?: string; duration?: number; artworkURL?: string }>,
+  album?: string,
+  limit = 200,
+) {
+  const signed: PublicTrack[] = [];
+  for (const video of videos.slice(0, limit)) {
+    try {
+      signed.push(normalizeTrack({
+        upstreamId: `yt:${video.videoId}`,
+        title: video.title,
+        artist: video.artist,
+        album: video.album ?? album,
+        duration: video.duration,
+        artworkURL: video.artworkURL,
+        format: 'aac',
+        audioQuality: 'YT MUSIC · HIGH',
+      }, config.idSecret));
+    } catch {
+      // Skip unusable library entries rather than failing the whole playlist.
+    }
+  }
+  return signed;
+}
+
 app.get('/api/auth/config', async () => ({
   supabaseUrl: config.supabaseUrl,
   supabaseKey: config.supabaseKey,
@@ -228,20 +294,31 @@ app.get('/api/auth/providers', async () => ({
   guest: true,
 }));
 
-app.get('/api/auth/google/login', async (request, reply) => {
+app.get<{ Querystring: { next?: string; youtube?: string } }>('/api/auth/google/login', async (request, reply) => {
   if (!config.googleClientId || !config.googleClientSecret) {
     return reply.redirect('/?auth_error=' + encodeURIComponent('Google OAuth is not configured on this server. Please use Instant Access or configure GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET.'));
   }
   const baseUrl = getBaseUrl(request, config);
   const redirectUri = `${baseUrl}/api/auth/google/callback`;
   const state = randomBytes(16).toString('hex');
+  const wantsYouTube = request.query.youtube !== '0';
+  const next = normalizeReturnPath(request.query.next);
   reply.setCookie('__rz_oauth_state', state, {
     path: '/',
     httpOnly: true,
     sameSite: 'lax',
     maxAge: 600,
   });
-  return reply.redirect(getGoogleAuthUrl({ clientId: config.googleClientId, redirectUri, state }));
+  if (next) {
+    reply.setCookie('__rz_oauth_next', next, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 600 });
+  }
+  return reply.redirect(getGoogleAuthUrl({
+    clientId: config.googleClientId,
+    redirectUri,
+    state,
+    scopes: wantsYouTube ? `${GOOGLE_BASE_SCOPES} ${YOUTUBE_READONLY_SCOPE}` : GOOGLE_BASE_SCOPES,
+    offline: wantsYouTube,
+  }));
 });
 
 app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/api/auth/google/callback', async (request, reply) => {
@@ -258,7 +335,7 @@ app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/ap
   const baseUrl = getBaseUrl(request, config);
   const redirectUri = `${baseUrl}/api/auth/google/callback`;
   try {
-    const { accessToken } = await exchangeGoogleCode({
+    const { accessToken, refreshToken } = await exchangeGoogleCode({
       code,
       clientId: config.googleClientId!,
       clientSecret: config.googleClientSecret!,
@@ -281,7 +358,19 @@ app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/ap
       secure: process.env.NODE_ENV === 'production',
       maxAge: 60 * 60 * 24 * 30,
     });
-    return reply.redirect('/?auth=success');
+    if (refreshToken) {
+      reply.setCookie('__rz_g_rt', refreshToken, {
+        path: '/',
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        maxAge: 60 * 60 * 24 * 30,
+      });
+    }
+    const next = request.cookies['__rz_oauth_next'];
+    reply.clearCookie('__rz_oauth_next', { path: '/' });
+    const redirectTo = normalizeReturnPath(next) ?? '/?auth=success';
+    return reply.redirect(`${redirectTo}${redirectTo.includes('?') ? '&' : '?'}auth=success`);
   } catch (err: any) {
     return reply.redirect('/?auth_error=' + encodeURIComponent(err.message || 'Google authentication failed'));
   }
@@ -361,6 +450,8 @@ app.post('/api/auth/guest', async (_request, reply) => {
 
 app.post('/api/auth/logout', async (_request, reply) => {
   reply.clearCookie('__rz_auth_session', { path: '/' });
+  reply.clearCookie('__rz_g_rt', { path: '/' });
+  youtubeTokenCache.clear();
   return reply.send({ ok: true });
 });
 
@@ -411,6 +502,93 @@ app.get('/api/auth/me', async (request, reply) => {
     tracker,
   });
 });
+
+app.get('/api/youtube/status', async (request, reply) => {
+  const sessionCookie = request.cookies['__rz_auth_session'];
+  const session = sessionCookie ? verifyAuthToken(sessionCookie, config.idSecret) : null;
+  const accessToken = await getYouTubeAccessToken(request);
+  return reply.header('Cache-Control', 'private, no-store').send({
+    configured: Boolean(config.googleClientId && config.googleClientSecret),
+    connected: Boolean(accessToken),
+    user: session ? { name: session.name, email: session.email, avatar: session.avatar } : null,
+  });
+});
+
+app.get('/api/youtube/playlists', async (request, reply) => {
+  const accessToken = await getYouTubeAccessToken(request);
+  if (!accessToken) {
+    return reply.header('Cache-Control', 'private, no-store').send({ connected: false, playlists: [] });
+  }
+  try {
+    const playlists = await listYouTubePlaylists(accessToken);
+    return reply.header('Cache-Control', 'private, max-age=60').send({ connected: true, playlists });
+  } catch (error: any) {
+    const status = typeof error?.status === 'number' ? error.status : 502;
+    return reply.code(status === 401 || status === 403 ? 401 : 502).send({
+      connected: status !== 401 && status !== 403,
+      playlists: [],
+      error: status === 401 || status === 403 ? 'YouTube access expired — sign in with Google again.' : 'YouTube library is temporarily unavailable.',
+    });
+  }
+});
+
+app.get<{ Params: { id: string } }>('/api/youtube/playlists/:id', async (request, reply) => {
+  const accessToken = await getYouTubeAccessToken(request);
+  if (!accessToken) {
+    return reply.code(401).header('Cache-Control', 'private, no-store').send({ error: 'Sign in with Google to load YouTube playlists.', tracks: [] });
+  }
+  const id = request.params.id;
+  if (!id || id.length > 128) throw badRequest('invalid playlist id');
+  try {
+    if (id === 'liked') {
+      const videos = await getLikedVideos(accessToken, 200);
+      return reply.header('Cache-Control', 'private, max-age=30').send({
+        id,
+        title: 'Liked Music',
+        tracks: toYouTubePublicTracks(videos),
+      });
+    }
+    if (!/^[A-Za-z0-9_-]{10,64}$/.test(id)) throw badRequest('invalid playlist id');
+    const videos = await getPlaylistItems(accessToken, id, 200);
+    return reply.header('Cache-Control', 'private, max-age=30').send({ id, tracks: toYouTubePublicTracks(videos) });
+  } catch (error: any) {
+    if (error instanceof AppError) throw error;
+    const status = typeof error?.status === 'number' ? error.status : 502;
+    return reply.code(status === 401 || status === 403 ? 401 : 502).send({
+      error: 'Could not load this YouTube playlist.',
+      tracks: [],
+    });
+  }
+});
+
+app.get<{ Querystring: { title?: string; artist?: string; album?: string; duration?: string; provider?: string; isrc?: string } }>(
+  '/api/lyrics',
+  async (request, reply) => {
+    const title = request.query.title?.trim();
+    const artist = request.query.artist?.trim();
+    if (!title || !artist) throw badRequest('title and artist are required');
+    const providerRaw = (request.query.provider ?? 'auto').toLowerCase();
+    const provider: LyricsProviderChoice = providerRaw === 'youlyplus' || providerRaw === 'lrclib' ? providerRaw : 'auto';
+    const durationNum = request.query.duration ? Number(request.query.duration) : undefined;
+    const lyrics = await fetchLyrics({
+      title,
+      artist,
+      album: request.query.album?.trim() || undefined,
+      duration: Number.isFinite(durationNum) ? durationNum : undefined,
+      provider,
+      isrc: request.query.isrc?.trim() || undefined,
+    });
+    if (!lyrics) {
+      return reply.code(404).header('Cache-Control', 'public, max-age=120, s-maxage=3600').send({
+        provider: null,
+        synced: false,
+        wordSynced: false,
+        lines: [],
+      });
+    }
+    return reply.header('Cache-Control', 'public, max-age=300, s-maxage=86400, stale-while-revalidate=604800').send(lyrics);
+  },
+);
 
 app.post<{ Body?: { email?: string; customSlug?: string; zombieTracker?: string; hardwareFingerprint?: string } }>(
   '/api/user/claim-addon',
@@ -945,6 +1123,11 @@ registerAddon('/p/monochrome', createSourceProvider(config, 'monochrome'), {
   version: '1.0.0',
 });
 registerAddon('/p/instable', createSourceProvider(config, 'instable'), manifests.instable);
+registerAddon('/p/ytmusic', new YouTubeMusicProvider(), {
+  id: 'com.bitchord.qobuz.ytmusic',
+  name: 'ReZen · YouTube Music (InnerTubeX)',
+  version: '1.0.0',
+});
 
 // Backward compatibility routes
 registerAddon('/u/:userSlug', racingEngine, manifests.root);
@@ -961,6 +1144,7 @@ function normalizeSearchScope(prefix: string): string {
   if (prefix === '/p/tidal') return 'tidal';
   if (prefix === '/p/arcod' || prefix === '/p/instable' || prefix === '/f') return 'arcod';
   if (prefix === '/p/monochrome' || prefix === '/c') return 'monochrome';
+  if (prefix === '/p/ytmusic') return 'ytmusic';
   return prefix;
 }
 
@@ -1151,6 +1335,9 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
       } else if (targetUrl.includes('arcod.xyz')) {
         upstreamHeaders['Referer'] = 'https://arcod.xyz/';
         upstreamHeaders['Origin'] = 'https://arcod.xyz';
+      } else if (targetUrl.includes('googlevideo.com')) {
+        upstreamHeaders['Referer'] = 'https://www.youtube.com/';
+        upstreamHeaders['Origin'] = 'https://www.youtube.com';
       }
       if (request.headers.range) {
         upstreamHeaders['Range'] = request.headers.range;

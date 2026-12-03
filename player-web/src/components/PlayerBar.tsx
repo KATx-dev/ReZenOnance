@@ -107,6 +107,14 @@ export function PlayerBar() {
 
       <div className="player__right">
         <button
+          className="icon-btn"
+          onClick={() => dispatch({ type: 'SET_FULLSCREEN', mode: 'player' })}
+          aria-label="Open fullscreen player"
+          title="Fullscreen player (F)"
+        >
+          <Icon name="expand" size={17} />
+        </button>
+        <button
           className={`icon-btn ${state.panel === 'eq' ? 'is-active' : ''}`.trim()}
           onClick={() => dispatch({ type: 'SET_PANEL', panel: state.panel === 'eq' ? 'none' : 'eq' })}
           aria-label="AutoEQ"

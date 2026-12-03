@@ -22,6 +22,11 @@
   - **Max 2 Concurrent Devices**: Sliding 10-minute window leases prevent credential sharing while keeping desktop and mobile in sync.
   - **Max 15 Unique IPs / Day**: Anti-sybil ceiling accommodating cellular/Wi-Fi transitions.
 - **Lossless Audio & Gear Diagnostic Lab**: Browser-based Web Audio API suite that audits your DAC clock, detects lossy Bluetooth compression bottlenecks (SBC/AAC @ 256kbps), and conducts 32 Hz sub-bass, 17.5 kHz treble air, and -45 dBFS noise floor acoustic tests.
+- **InnerTubeX YouTube Music**: A dedicated `/p/ytmusic` addon route with YouTube Music search, direct-audio proxy streaming and Google-account library support.
+- **Google Library Sync**: Sign in with Google in `/player` to load your YouTube liked videos and every playlist you own, then play them through InnerTubeX.
+- **YouLy+ Word-Synced Lyrics**: Word-by-word karaoke lyrics from the LyricsPlus backend with automatic LRCLIB fallback and a fullscreen lyrics stage.
+- **Full Parametric AutoEQ**: Measured AutoEQ headphone/IEM profiles with preamp compensation, a live biquad editor and ParametricEQ.txt import.
+- **Fullscreen Player**: Artwork, transport controls and a fullscreen word-synced lyrics mode (F / Shift+F).
 - **Legacy TV Support**: Preserved lightweight, CSS3-minimal interface at `/tv` specifically optimized for older Sony Bravia / Vewd TV browsers.
 
 ---
@@ -56,6 +61,11 @@ All manifests strictly declare `"allowDownloads": 0` for direct streaming compat
 | `/admin` | `GET` | Master Admin Console (user endpoint revocation & provider management) |
 | `/api/admin/*` | `POST/GET` | Administrative management APIs (protected by master key) |
 | `/api/telemetry` | `GET` | Real-time upstream health status, latencies, and route availability |
+| `/p/ytmusic/manifest.json` | `GET` | YouTube Music addon manifest powered by InnerTubeX |
+| `/p/ytmusic/search?q=...` | `GET` | YouTube Music search (songs with artwork and duration) |
+| `/api/youtube/playlists` | `GET` | Google account playlists and liked-video summary (OAuth) |
+| `/api/youtube/playlists/:id` | `GET` | Signed, playable tracks for a YouTube playlist or `liked` |
+| `/api/lyrics?title=...&artist=...` | `GET` | YouLy+ word-synced lyrics with LRCLIB fallback |
 | `/health` | `GET` | Health check endpoint returning `{ ok: true }` |
 
 ---

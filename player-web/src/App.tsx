@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { getTrack } from './data';
 import { usePlayer } from './store';
 import { CreatePlaylistModal } from './components/CreatePlaylistModal';
+import { FullscreenPlayer } from './components/FullscreenPlayer';
 import { PlayerBar } from './components/PlayerBar';
 import { RightPanel } from './components/RightPanel';
 import { Sidebar } from './components/Sidebar';
@@ -108,8 +109,22 @@ export default function App() {
         case 'M':
           dispatch({ type: 'TOGGLE_MUTE' });
           break;
+        case 'f':
+        case 'F':
+          event.preventDefault();
+          dispatch({
+            type: 'SET_FULLSCREEN',
+            mode:
+              current.fullscreen !== 'closed'
+                ? 'closed'
+                : event.shiftKey
+                  ? 'lyrics'
+                  : 'player',
+          });
+          break;
         case 'Escape':
-          if (current.panel !== 'none') dispatch({ type: 'SET_PANEL', panel: 'none' });
+          if (current.fullscreen !== 'closed') dispatch({ type: 'SET_FULLSCREEN', mode: 'closed' });
+          else if (current.panel !== 'none') dispatch({ type: 'SET_PANEL', panel: 'none' });
           break;
         default:
           break;
@@ -144,6 +159,7 @@ export default function App() {
       </main>
       {state.panel !== 'none' ? <RightPanel /> : null}
       <PlayerBar />
+      <FullscreenPlayer />
       <CreatePlaylistModal open={modalOpen} onClose={() => setModalOpen(false)} />
       {state.toast ? (
         <div className="toast" key={state.toast.id} role="status">
