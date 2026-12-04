@@ -18,8 +18,33 @@ test('GET / returns modern web portal', async () => {
   assert.equal(res.statusCode, 200);
   assert.match(res.headers['content-type'] ?? '', /text\/html/);
   assert.match(res.payload, /ReZenOnance/);
-  assert.match(res.payload, /addon-url/);
-  assert.match(res.payload, /generateNewLink/);
+  assert.match(res.payload, /copyMasterLink/);
+  assert.match(res.payload, /Universal Link/);
+  assert.match(res.payload, /\/player/);
+  assert.match(res.payload, /\/p\/qobuz\/manifest\.json/);
+  assert.match(res.payload, /\/p\/arcod\/manifest\.json/);
+  assert.match(res.payload, /\/p\/monochrome\/manifest\.json/);
+  assert.match(res.payload, /donate-qobuz-form/);
+});
+
+test('GET /player and /player/assets/* serve compiled Waveform player bundle', async () => {
+  const htmlRes = await app.inject({ method: 'GET', url: '/player' });
+  assert.equal(htmlRes.statusCode, 200);
+  assert.match(htmlRes.headers['content-type'] ?? '', /text\/html/);
+  assert.match(htmlRes.payload, /ReZenOnance/);
+
+  const jsMatch = htmlRes.payload.match(/\/player\/assets\/[^"'\s]+\.js/);
+  const cssMatch = htmlRes.payload.match(/\/player\/assets\/[^"'\s]+\.css/);
+  assert.ok(jsMatch, 'Player HTML must reference compiled /player/assets/*.js');
+  assert.ok(cssMatch, 'Player HTML must reference compiled /player/assets/*.css');
+
+  const jsRes = await app.inject({ method: 'GET', url: jsMatch[0] });
+  assert.equal(jsRes.statusCode, 200);
+  assert.match(jsRes.headers['content-type'] ?? '', /javascript/);
+
+  const cssRes = await app.inject({ method: 'GET', url: cssMatch[0] });
+  assert.equal(cssRes.statusCode, 200);
+  assert.match(cssRes.headers['content-type'] ?? '', /text\/css/);
 });
 
 test('GET /tv returns lightweight legacy TV page', async () => {
@@ -30,6 +55,44 @@ test('GET /tv returns lightweight legacy TV page', async () => {
   assert.match(res.payload, /doSearch/);
 });
 
+test('GET /assets/* returns static assets with correct MIME types and cache headers', async () => {
+  const cssRes = await app.inject({ method: 'GET', url: '/assets/style.css' });
+  assert.equal(cssRes.statusCode, 200);
+  assert.match(cssRes.headers['content-type'] ?? '', /text\/css/);
+  assert.match(cssRes.payload, /Instrument Serif/);
+
+  const jsRes = await app.inject({ method: 'GET', url: '/assets/player.js' });
+  assert.equal(jsRes.statusCode, 200);
+  assert.match(jsRes.headers['content-type'] ?? '', /javascript/);
+  assert.match(jsRes.payload, /AudioContext/);
+
+  const appRes = await app.inject({ method: 'GET', url: '/assets/app.js' });
+  assert.equal(appRes.statusCode, 200);
+  assert.match(appRes.headers['content-type'] ?? '', /javascript/);
+  assert.match(appRes.payload, /switchView/);
+});
+
+test('Community cache retains track title and artist in telemetry and top cached tracks', async () => {
+  const { communityCache } = await import('../src/community-cache.js');
+  communityCache.setMetadata('test-track-123', 'Solaris Night', 'Synth Wave Master');
+  communityCache.setStream('test-track-123', {
+    url: 'https://example.com/audio.flac',
+    format: 'flac',
+    quality: 'LOSSLESS',
+    encrypted: false,
+    manifest: 'none',
+  });
+
+  const res = await app.inject({ method: 'GET', url: '/api/community' });
+  assert.equal(res.statusCode, 200);
+  const data = JSON.parse(res.payload);
+  assert.ok(Array.isArray(data.topCachedTracks));
+  const track = data.topCachedTracks.find((t: any) => t.id === 'test-track-123');
+  assert.ok(track, 'Track must be present in top cached tracks');
+  assert.equal(track.title, 'Solaris Night');
+  assert.equal(track.artist, 'Synth Wave Master');
+});
+
 test('GET /api/telemetry returns telemetry data', async () => {
   const res = await app.inject({ method: 'GET', url: '/api/telemetry' });
   assert.equal(res.statusCode, 200);
@@ -38,14 +101,16 @@ test('GET /api/telemetry returns telemetry data', async () => {
   assert.ok(Array.isArray(data.sources));
 });
 
-test('GET /manifest.json returns valid BitChord contract', async () => {
+test('GET /manifest.json returns valid BitChord contract named ReZen with Dolby Atmos setting', async () => {
   const res = await app.inject({ method: 'GET', url: '/manifest.json' });
   assert.equal(res.statusCode, 200);
   const data = JSON.parse(res.payload);
   assert.equal(data.id, 'com.bitchord.qobuz');
+  assert.equal(data.name, 'ReZen');
   assert.deepEqual(data.resources, ['search', 'stream']);
   assert.equal(data.allowDownloads, 0);
   assert.ok(Array.isArray(data.settings));
+  assert.ok(data.settings.some((s: any) => s.key === 'atmos'));
 });
 
 test('GET /u/:userSlug/manifest.json returns valid personal gateway manifest', async () => {
@@ -95,8 +160,9 @@ test('GET /api/auth/config returns Supabase config', async () => {
   const res = await app.inject({ method: 'GET', url: '/api/auth/config' });
   assert.equal(res.statusCode, 200);
   const data = JSON.parse(res.payload);
-  assert.ok(data.supabaseUrl);
-  assert.ok(data.supabaseKey);
+  assert.equal(typeof data.supabaseUrl, 'string');
+  assert.equal(typeof data.supabaseKey, 'string');
+  assert.equal(data.supabaseServiceKey, undefined);
 });
 
 test('POST /api/user/claim-addon enforces anti-sybil and sets __rz_tracker cookie', async () => {
@@ -281,6 +347,70 @@ test('Admin Console endpoints: auth, overview, provider toggling, and link revoc
     headers: { cookie: sessionCookie },
     payload: { id: 'monochrome', enabled: true },
   });
+
+  // 8. Toggle global freeze on & verify 503 enforcement, then restore
+  const freezeOnRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/freeze',
+    headers: { cookie: sessionCookie },
+    payload: { freeze: true },
+  });
+  assert.equal(freezeOnRes.statusCode, 200);
+  assert.equal(JSON.parse(freezeOnRes.payload).frozen, true);
+
+  const frozenSearch = await app.inject({ method: 'GET', url: '/search?q=test' });
+  assert.equal(frozenSearch.statusCode, 503);
+
+  const freezeOffRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/freeze',
+    headers: { cookie: sessionCookie },
+    payload: { freeze: false },
+  });
+  assert.equal(freezeOffRes.statusCode, 200);
+  assert.equal(JSON.parse(freezeOffRes.payload).frozen, false);
+});
+
+test('Dedicated split links (/p/qobuz, /p/arcod, /p/monochrome) manifests & real-time 30-day canonical cache', async () => {
+  for (const prefix of ['/p/qobuz', '/p/arcod', '/p/monochrome']) {
+    const mRes = await app.inject({ method: 'GET', url: `${prefix}/manifest.json` });
+    assert.equal(mRes.statusCode, 200);
+    const manifest = JSON.parse(mRes.payload);
+    assert.deepEqual(manifest.resources, ['search', 'stream']);
+    assert.equal(manifest.allowDownloads, 0);
+  }
+
+  const { communityCache, buildCanonicalKey } = await import('../src/community-cache.js');
+  const arcodPubId = publicId({ upstreamId: 'arcod:track-4242', title: 'Midnight Lossless', artist: 'ReZen Band' }, config.idSecret);
+  const canonical = buildCanonicalKey('arcod:track-4242', '/p/arcod', 'LOSSLESS');
+
+  const saved = communityCache.setStream(
+    arcodPubId,
+    {
+      url: 'https://example.com/split-4242.flac',
+      format: 'flac',
+      quality: 'LOSSLESS',
+      encrypted: false,
+      manifest: 'none',
+    },
+    'Midnight Lossless',
+    'ReZen Band',
+    { canonicalKey: canonical, provider: 'arcod', quality: 'LOSSLESS', routePrefix: '/p/arcod', deliveryMode: 'json' },
+  );
+
+  // Lookup from root Master route canonical key matches split link's canonical cache entry!
+  const hitFromMaster = await communityCache.getStreamAsync(arcodPubId, buildCanonicalKey('arcod:track-4242', '', 'LOSSLESS'));
+  assert.ok(hitFromMaster, 'Canonical key must bridge Master and /p/arcod split route');
+  communityCache.recordCachedPlay(hitFromMaster, '/p/arcod', 'audio-proxy');
+
+  assert.ok(saved.expiresAt > Date.now() + 29 * 24 * 60 * 60 * 1000, 'Cache retention must be ~30 days');
+
+  const commRes = await app.inject({ method: 'GET', url: '/api/community' });
+  assert.equal(commRes.statusCode, 200);
+  const comm = JSON.parse(commRes.payload);
+  assert.equal(comm.retentionDays, 30);
+  assert.ok(comm.recentPlays.some((p: any) => p.title === 'Midnight Lossless' && p.routePrefix === '/p/arcod'));
+  assert.ok((comm.providerBreakdown.arcod ?? 0) >= 1);
 });
 
 test('Direct Auth endpoints: providers, guest session, and me', async () => {
@@ -333,6 +463,198 @@ test('Direct Auth endpoints: providers, guest session, and me', async () => {
   const claimData = JSON.parse(claimRes.payload);
   assert.equal(claimData.ok, true);
   assert.equal(claimData.email, guestData.user.email);
+});
+
+test('Direct Qobuz Pool & Donate APIs enforce validation, mask credentials, and support admin CRUD', async () => {
+  // 1. Public summary hides secrets and returns country list
+  const sumRes = await app.inject({ method: 'GET', url: '/api/qobuz/pool-summary' });
+  assert.equal(sumRes.statusCode, 200);
+  const sumData = JSON.parse(sumRes.payload);
+  assert.equal(sumData.ok, true);
+  assert.ok(Array.isArray(sumData.countries));
+  assert.ok(sumData.countries.some((c: any) => c.code === 'JP'));
+
+  // 2. Donate rejects invalid short token cleanly
+  const badDonate = await app.inject({
+    method: 'POST',
+    url: '/api/qobuz/donate',
+    payload: { countryCode: 'JP', userAuthToken: 'short', appId: '123', appSecret: 'sec' },
+  });
+  assert.equal(badDonate.statusCode, 400);
+  assert.equal(JSON.parse(badDonate.payload).ok, false);
+
+  // 3. Unauthenticated admin Qobuz pool access returns 401
+  const unauthQobuz = await app.inject({ method: 'GET', url: '/api/admin/qobuz-accounts' });
+  assert.equal(unauthQobuz.statusCode, 401);
+
+  // 4. Verify Admin HTML includes Qobuz Account Pool tab and Obsidian theme markers
+  const adminHtmlRes = await app.inject({ method: 'GET', url: '/admin' });
+  assert.equal(adminHtmlRes.statusCode, 200);
+  assert.match(adminHtmlRes.payload, /qobuz-add-form/);
+  assert.match(adminHtmlRes.payload, /Master Admin Access/);
+
+  // 5. Authenticate admin and test add/check/toggle/delete with mocked Qobuz fetch
+  const loginRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/login',
+    payload: { password: config.adminPassword },
+  });
+  assert.equal(loginRes.statusCode, 200);
+  const { token } = JSON.parse(loginRes.payload);
+
+  const { qobuzPool } = await import('../src/qobuz-pool.js');
+  qobuzPool.setFetchImpl(async (input) => {
+    const u = String(input);
+    if (u.includes('/user/login')) {
+      return new Response(JSON.stringify({ user: { id: 888777, country_code: 'JP', credential: { label: 'streaming-studio' } } }), { status: 200 });
+    }
+    if (u.includes('/track/search')) {
+      return new Response(JSON.stringify({ tracks: { items: [{ id: 1068442, streamable: true }] } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ url: 'https://streaming-qobuz-std.akamaized.net/ok.flac?etsp=1899999999', mime_type: 'audio/flac' }), { status: 200 });
+  });
+
+  try {
+    const addRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/qobuz-accounts',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        countryCode: 'JP',
+        userAuthToken: 'tok_admin_test_0123456789abcdef',
+        appId: '312369995',
+        appSecret: 'sec_admin_test_0123456789abcdef',
+      },
+    });
+    assert.equal(addRes.statusCode, 200);
+    const addData = JSON.parse(addRes.payload);
+    assert.equal(addData.ok, true);
+    assert.equal(addData.account.countryCode, 'JP');
+    assert.equal(addData.account.status, 'alive');
+    assert.match(addData.account.tokenPreview, /••••/);
+
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/admin/qobuz-accounts',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(listRes.statusCode, 200);
+    const listData = JSON.parse(listRes.payload);
+    assert.ok(listData.accounts.some((a: any) => a.id === addData.account.id));
+
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/qobuz-accounts/${addData.account.id}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(delRes.statusCode, 200);
+  } finally {
+    qobuzPool.setFetchImpl(fetch);
+  }
+});
+
+test('Direct Tidal Split manifest, Pool & Donate APIs support Dolby Atmos, masking, and admin CRUD', async () => {
+  const mRes = await app.inject({ method: 'GET', url: '/p/tidal/manifest.json' });
+  assert.equal(mRes.statusCode, 200);
+  const manifest = JSON.parse(mRes.payload);
+  assert.equal(manifest.id, 'com.bitchord.qobuz.tidal');
+  assert.match(manifest.name, /Tidal/i);
+
+  const sumRes = await app.inject({ method: 'GET', url: '/api/tidal/pool-summary' });
+  assert.equal(sumRes.statusCode, 200);
+  const sumData = JSON.parse(sumRes.payload);
+  assert.equal(sumData.ok, true);
+  assert.ok(sumData.countries.some((c: any) => c.code === 'NZ'));
+
+  const badDonate = await app.inject({
+    method: 'POST',
+    url: '/api/tidal/donate',
+    payload: { countryCode: 'NZ' },
+  });
+  assert.equal(badDonate.statusCode, 400);
+
+  const unauthTidal = await app.inject({ method: 'GET', url: '/api/admin/tidal-accounts' });
+  assert.equal(unauthTidal.statusCode, 401);
+
+  const adminHtmlRes = await app.inject({ method: 'GET', url: '/admin' });
+  assert.equal(adminHtmlRes.statusCode, 200);
+  assert.match(adminHtmlRes.payload, /tidal-add-form/);
+
+  const homeHtmlRes = await app.inject({ method: 'GET', url: '/' });
+  assert.equal(homeHtmlRes.statusCode, 200);
+  assert.match(homeHtmlRes.payload, /\/p\/tidal\/manifest\.json/);
+  assert.match(homeHtmlRes.payload, /donate-tidal-form/);
+
+  const loginRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/login',
+    payload: { password: config.adminPassword },
+  });
+  const { token } = JSON.parse(loginRes.payload);
+
+  const hdr = Buffer.from(JSON.stringify({ alg: 'ES512' })).toString('base64url');
+  const pld = Buffer.from(JSON.stringify({ type: 'o2_refresh', uid: 208679059, cid: 13319 })).toString('base64url');
+  const fakeRt = `${hdr}.${pld}.sig`;
+  const fakeAt = `${hdr}.${Buffer.from(JSON.stringify({ type: 'o2_access', uid: 208679059, exp: 1899999999 })).toString('base64url')}.sig`;
+
+  const { tidalPool } = await import('../src/tidal-pool.js');
+  tidalPool.setFetchImpl(async (input) => {
+    const u = String(input);
+    if (u.includes('/oauth2/token')) {
+      return new Response(JSON.stringify({
+        access_token: fakeAt,
+        expires_in: 14400,
+        user: { userId: 208679059, countryCode: 'NZ' },
+      }), { status: 200 });
+    }
+    if (u.includes('/subscription')) {
+      return new Response(JSON.stringify({
+        status: 'ACTIVE',
+        premiumAccess: true,
+        highestSoundQuality: 'HI_RES',
+        subscription: { type: 'PREMIUM' },
+      }), { status: 200 });
+    }
+    if (u.includes('/playbackinfopostpaywall')) {
+      return new Response(JSON.stringify({
+        audioQuality: 'LOSSLESS',
+        audioMode: 'STEREO',
+        manifestMimeType: 'application/vnd.tidal.bts',
+        manifest: Buffer.from(JSON.stringify({
+          mimeType: 'audio/flac',
+          codecs: 'flac',
+          encryptionType: 'NONE',
+          urls: ['https://sp-pr-cf.audio.tidal.com/ok.flac?Expires=1899999999'],
+        })).toString('base64'),
+      }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  });
+
+  try {
+    const addRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/tidal-accounts',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { countryCode: 'NZ', token: fakeRt },
+    });
+    assert.equal(addRes.statusCode, 200);
+    const addData = JSON.parse(addRes.payload);
+    assert.equal(addData.ok, true);
+    assert.equal(addData.account.countryCode, 'NZ');
+    assert.equal(addData.account.userId, '208679059');
+    assert.equal(addData.account.supportsDolbyAtmos, true);
+    assert.match(addData.account.refreshTokenPreview, /••••/);
+
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/tidal-accounts/${addData.account.id}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(delRes.statusCode, 200);
+  } finally {
+    tidalPool.setFetchImpl(fetch);
+  }
 });
 
 test.after(async () => {

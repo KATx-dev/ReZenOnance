@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="en" data-theme="aurora">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ReZenOnance · Lossless BitChord Addon &amp; Live Player</title>
+  <meta name="description" content="ReZenOnance — Obsidian lossless audio gateway, master and single-service split links, real-time 30-day community stream cache, and full Web Audio player." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/assets/style.css" />
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('rezenonance:theme');
+        if (t === 'aurora' || t === 'sunset' || t === 'noir' || t === 'mono') {
+          document.documentElement.setAttribute('data-theme', t);
+        }
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <div class="stage" id="portal-stage" data-theme="aurora" aria-hidden="true">
+    <span class="stage__blob stage__blob--a"></span>
+    <span class="stage__blob stage__blob--b"></span>
+    <span class="stage__grid"></span>
+    <span class="stage__grain"></span>
+  </div>
+
+  <div class="portal-shell">
+    <header class="portal-topbar">
+      <a href="/" class="brand" aria-label="ReZenOnance home">
+        <span class="brand__mark" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </span>
+        <span class="brand__text">
+          <span class="brand__name">ReZenOnance</span>
+          <span class="brand__sub">nightly lossless</span>
+        </span>
+      </a>
+
+      <nav class="portal-nav" aria-label="Portal sections">
+        <button class="portal-nav__btn is-active" data-nav="home" onclick="switchView('home')">Overview</button>
+        <button class="portal-nav__btn" data-nav="links" onclick="switchView('links')">Addon Links</button>
+        <button class="portal-nav__btn" data-nav="community" onclick="switchView('community')">Community Cache</button>
+        <button class="portal-nav__btn" data-nav="audition" onclick="switchView('audition')">Live Search</button>
+        <button class="portal-nav__btn" data-nav="donate" onclick="switchView('donate')">Donate Account</button>
+      </nav>
+
+      <div class="portal-actions">
+        <div class="theme-dots" role="group" aria-label="Theme">
+          <button class="theme-dot is-active" data-theme-btn="aurora" onclick="setTheme('aurora')" title="Aurora theme" aria-label="Aurora theme"></button>
+          <button class="theme-dot" data-theme-btn="sunset" onclick="setTheme('sunset')" title="Sunset theme" aria-label="Sunset theme"></button>
+          <button class="theme-dot" data-theme-btn="noir" onclick="setTheme('noir')" title="Noir theme" aria-label="Noir theme"></button>
+          <button class="theme-dot" data-theme-btn="mono" onclick="setTheme('mono')" title="Mono theme" aria-label="Mono theme"></button>
+        </div>
+        <a href="/tv" class="pill-btn">TV Mode</a>
+        <a href="/admin" class="pill-btn">Admin</a>
+        <a href="/player" class="btn btn--solid btn--sm">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.4v13.2L19 12z"/></svg>
+          Open Player
+        </a>
+      </div>
+    </header>
+
+    <main class="portal-main">
+      <!-- HERO SECTION -->
+      <section class="hero-block" data-section="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">Nightly Engine · BitChord Lossless Gateway</p>
+          <h1 class="display">
+            Master audio,<br />
+            <em>zero wait time</em>
+          </h1>
+          <p class="view__sub">
+            Parallel cluster racing across Direct Qobuz Pool, Direct Tidal (Hi-Res &amp; Dolby Atmos), Arcod, and Monochrome, real-time 30-day shared community caching on every stream, and a studio-grade Web Audio player.
+          </p>
+          <div class="hero-ctas">
+            <a href="/player" class="btn btn--solid">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.4v13.2L19 12z"/></svg>
+              Launch /player
+            </a>
+            <button class="btn btn--ghost" onclick="copyMasterLink()">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              Copy Universal Link
+            </button>
+            <button class="btn btn--plain" onclick="switchView('donate', 'tidal')">
+              Donate Qobuz / Tidal
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <article class="hero-card">
+          <div class="hero-card__art">
+            <div class="hero-vinyl">
+              <span class="hero-vinyl__ring"></span>
+              <span class="hero-vinyl__label">FLAC</span>
+            </div>
+            <span class="hero-card__disc" aria-hidden="true"></span>
+          </div>
+
+          <div class="hero-card__body">
+            <span class="pill" id="hero-backend-pill">Syncing cluster state…</span>
+            <h2 class="hero-card__title">ReZen Universal</h2>
+            <p class="hero-card__desc" id="hero-telemetry-line">
+              Direct Qobuz Pool, Direct Tidal (Hi-Res &amp; Dolby Atmos), Arcod &amp; Monochrome upstreams ready · 30-day real-time canonical cache active.
+            </p>
+            <div class="hero-card__meta">
+              <span id="hero-stat-cached">0 cached streams</span> · <span id="hero-stat-hits">0 shared hits</span>
+            </div>
+            <div class="hero-card__actions">
+              <button class="btn btn--solid btn--sm" onclick="openBitChord('master')">Add Universal Link</button>
+              <a href="/player" class="btn btn--ghost btn--sm">Web Player</a>
+            </div>
+          </div>
+
+          <div class="hero-card__bars" aria-hidden="true">
+            <span style="animation-delay:0.00s"></span><span style="animation-delay:0.12s"></span>
+            <span style="animation-delay:0.24s"></span><span style="animation-delay:0.08s"></span>
+            <span style="animation-delay:0.32s"></span><span style="animation-delay:0.16s"></span>
+            <span style="animation-delay:0.40s"></span><span style="animation-delay:0.05s"></span>
+            <span style="animation-delay:0.28s"></span><span style="animation-delay:0.19s"></span>
+            <span style="animation-delay:0.36s"></span><span style="animation-delay:0.11s"></span>
+            <span style="animation-delay:0.22s"></span><span style="animation-delay:0.30s"></span>
+            <span style="animation-delay:0.06s"></span><span style="animation-delay:0.17s"></span>
+            <span style="animation-delay:0.34s"></span><span style="animation-delay:0.14s"></span>
+            <span style="animation-delay:0.26s"></span><span style="animation-delay:0.09s"></span>
+          </div>
+        </article>
+      </section>
+
+      <!-- ADDON ENDPOINTS SECTION -->
+      <section class="portal-section" data-section="links">
+        <div class="section__head">
+          <div>
+            <h2 class="section__title">Addon Endpoints &amp; Split Links</h2>
+            <p class="section__sub">Universal master race link, dedicated single-service split links, and personal gateway URLs. Every stream populates the shared cache.</p>
+          </div>
+          <div class="section__tools">
+            <span class="status-pill" id="upstream-health-pill">Checking upstreams…</span>
+          </div>
+        </div>
+
+        <div class="endpoint-grid">
+          <!-- Universal Link -->
+          <article class="endpoint-card endpoint-card--featured">
+            <div class="endpoint-card__top">
+              <span class="pill">Universal Link</span>
+              <span class="endpoint-tag">Parallel Master Race</span>
+            </div>
+            <h3 class="endpoint-card__title">ReZenOnance Master</h3>
+            <p class="endpoint-card__desc">Races Arcod and Monochrome simultaneously for fastest time-to-first-byte with automatic cross-provider failover.</p>
+            <div class="endpoint-url">
+              <code id="master-url-text">/manifest.json</code>
+            </div>
+            <div class="endpoint-actions">
+              <button class="btn btn--solid btn--sm" onclick="copyMasterLink()">Copy Universal Link</button>
+              <button class="btn btn--ghost btn--sm" onclick="openBitChord('master')">Install in BitChord</button>
+              <button class="btn btn--plain btn--sm" onclick="toggleQrModal('master')">QR Code</button>
+            </div>
+          </article>
+
+          <!-- Direct Qobuz Pool Split Link -->
+          <article class="endpoint-card endpoint-card--featured">
+            <div class="endpoint-card__top">
+              <span class="pill">Direct Qobuz</span>
+              <span class="endpoint-tag" id="badge-qobuz">Pool Syncing…</span>
+            </div>
+            <h3 class="endpoint-card__title">Direct Qobuz Pool</h3>
+            <p class="endpoint-card__desc">Dedicated signed Qobuz v0.2 pool backing Master playback without third-party rate limits, rotating across donated region tokens.</p>
+            <div class="endpoint-url">
+              <code id="qobuz-url-text">/p/qobuz/manifest.json</code>
+            </div>
+            <div class="endpoint-actions">
+              <button class="btn btn--solid btn--sm" onclick="copySplitLink('/p/qobuz/manifest.json', 'Direct Qobuz Link')">Copy Direct Qobuz Link</button>
+              <button class="btn btn--ghost btn--sm" onclick="openBitChord('qobuz')">Install in BitChord</button>
+              <button class="btn btn--plain btn--sm" onclick="switchView('donate', 'qobuz')">Donate Qobuz</button>
+            </div>
+          </article>
+
+          <!-- Direct Tidal + Dolby Atmos Split Link -->
+          <article class="endpoint-card endpoint-card--featured">
+            <div class="endpoint-card__top">
+              <span class="pill">Tidal · Dolby Atmos</span>
+              <span class="endpoint-tag" id="badge-tidal">Pool Syncing…</span>
+            </div>
+            <h3 class="endpoint-card__title">Direct Tidal Pool</h3>
+            <p class="endpoint-card__desc">Dedicated Tidal OAuth pool serving 24-bit Hi-Res FLAC and Dolby Atmos spatial (<code>eac3</code>) streams with automatic region rotation.</p>
+            <div class="endpoint-url">
+              <code id="tidal-url-text">/p/tidal/manifest.json</code>
+            </div>
+            <div class="endpoint-actions">
+              <button class="btn btn--solid btn--sm" onclick="copySplitLink('/p/tidal/manifest.json', 'Tidal Split Link')">Copy Tidal Split Link</button>
+              <button class="btn btn--ghost btn--sm" onclick="openBitChord('tidal')">Install in BitChord</button>
+              <button class="btn btn--plain btn--sm" onclick="switchView('donate', 'tidal')">Donate Tidal</button>
+            </div>
+          </article>
+
+          <!-- Split Link 1: Arcod -->
+          <article class="endpoint-card">
+            <div class="endpoint-card__top">
+              <span class="pill">Split Link · 01</span>
+              <span class="endpoint-tag" id="badge-arcod">Single Service</span>
+            </div>
+            <h3 class="endpoint-card__title">Arcod Lossless Core</h3>
+            <p class="endpoint-card__desc">Dedicated single-service Arcod manifest. Ideal when isolating Arcod streams while still logging hits to the 30-day cache.</p>
+            <div class="endpoint-url">
+              <code id="arcod-url-text">/p/arcod/manifest.json</code>
+            </div>
+            <div class="endpoint-actions">
+              <button class="btn btn--ghost btn--sm" onclick="copySplitLink('/p/arcod/manifest.json', 'Arcod Split Link')">Copy Split Link</button>
+              <button class="btn btn--plain btn--sm" onclick="openBitChord('arcod')">BitChord</button>
+            </div>
+          </article>
+
+          <!-- Split Link 2: Monochrome -->
+          <article class="endpoint-card">
+            <div class="endpoint-card__top">
+              <span class="pill">Split Link · 02</span>
+              <span class="endpoint-tag" id="badge-monochrome">Single Service</span>
+            </div>
+            <h3 class="endpoint-card__title">Monochrome FLAC</h3>
+            <p class="endpoint-card__desc">Dedicated Monochrome high-res cluster manifest. Isolated upstream route with instant shared cache cross-reads and writes.</p>
+            <div class="endpoint-url">
+              <code id="monochrome-url-text">/p/monochrome/manifest.json</code>
+            </div>
+            <div class="endpoint-actions">
+              <button class="btn btn--ghost btn--sm" onclick="copySplitLink('/p/monochrome/manifest.json', 'Monochrome Split Link')">Copy Split Link</button>
+              <button class="btn btn--plain btn--sm" onclick="openBitChord('monochrome')">BitChord</button>
+            </div>
+          </article>
+
+          <!-- Personal Gateway -->
+          <article class="endpoint-card">
+            <div class="endpoint-card__top">
+              <span class="pill">Personal Gateway</span>
+              <span class="endpoint-tag" id="personal-status-tag">Session Optional</span>
+            </div>
+            <h3 class="endpoint-card__title">Your Dedicated Slug</h3>
+            <p class="endpoint-card__desc">Generate a personal `/u/&lt;slug&gt;/manifest.json` gateway or claim an isolated endpoint tied to your email or guest pass.</p>
+            <div class="endpoint-url">
+              <code id="personal-url-text">Sign in or mint a guest gateway below</code>
+            </div>
+            <div class="endpoint-actions" id="personal-actions">
+              <button class="btn btn--ghost btn--sm" onclick="mintGuestGateway()">Mint Guest Link</button>
+              <button class="btn btn--plain btn--sm" onclick="openClaimPrompt()">Claim by Email</button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- LIVE AUDITION SEARCH SECTION -->
+      <section class="portal-section" data-section="audition">
+        <div class="section__head">
+          <div>
+            <h2 class="section__title">Live Search &amp; Audition</h2>
+            <p class="section__sub">Query the Master Engine or either split service directly, preview lossless playback here, or launch straight into `/player`.</p>
+          </div>
+          <a href="/player" class="text-btn">Open full /player &rarr;</a>
+        </div>
+
+        <div class="audition-bar">
+          <label class="searchfield audition-input-wrap">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+            <input id="portal-search-input" type="search" placeholder="Search artist, track, or album (e.g. Daft Punk, Inertia, Arijit)..." autocomplete="off" />
+          </label>
+          <select id="portal-route-select" class="portal-select" aria-label="Search route">
+            <option value="">Master Engine (/)</option>
+            <option value="/p/qobuz">Direct Qobuz (/p/qobuz)</option>
+            <option value="/p/tidal">Direct Tidal · Atmos (/p/tidal)</option>
+            <option value="/p/arcod">Arcod Split (/p/arcod)</option>
+            <option value="/p/monochrome">Monochrome Split (/p/monochrome)</option>
+          </select>
+          <select id="portal-quality-select" class="portal-select" aria-label="Audio format">
+            <option value="LOSSLESS">Hi-Res / FLAC</option>
+            <option value="DOLBY_ATMOS">Dolby Atmos</option>
+            <option value="HIGH">High 320k</option>
+          </select>
+          <button class="btn btn--solid btn--sm" id="portal-search-btn" onclick="runPortalSearch()">Search</button>
+        </div>
+
+        <div class="quick-prompts">
+          <button class="chip" onclick="quickSearch('Daft Punk')">Daft Punk</button>
+          <button class="chip" onclick="quickSearch('The Weeknd')">The Weeknd</button>
+          <button class="chip" onclick="quickSearch('Radiohead')">Radiohead</button>
+          <button class="chip" onclick="quickSearch('Linkin Park')">Linkin Park</button>
+          <button class="chip" onclick="quickSearch('Arijit Singh')">Arijit Singh</button>
+        </div>
+
+        <div class="track-panel" id="audition-results-wrap" hidden>
+          <div class="track-table" id="audition-results-list"></div>
+        </div>
+      </section>
+
+      <!-- REAL-TIME COMMUNITY CACHE SECTION -->
+      <section class="portal-section" data-section="community">
+        <div class="section__head">
+          <div>
+            <h2 class="section__title">Real-Time Community Cache</h2>
+            <p class="section__sub">Every stream played on Master, Arcod Split, Monochrome Split, `/player`, or `/tv` logs in real time and stays cached up to 30 days.</p>
+          </div>
+          <div class="section__tools">
+            <span class="status-pill" id="cache-persistence-badge">Persistence: initializing…</span>
+            <button class="pill-btn" onclick="refreshCommunity(true)">Refresh Now</button>
+          </div>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <span class="eyebrow">30-Day Cached Tracks</span>
+            <strong class="metric-card__value" id="metric-cached-tracks">0</strong>
+            <span class="metric-card__sub">Canonical tracks shared across all links</span>
+          </div>
+          <div class="metric-card">
+            <span class="eyebrow">Global Cache Hits</span>
+            <strong class="metric-card__value" id="metric-cache-hits">0</strong>
+            <span class="metric-card__sub">Instant zero-scrape responses served</span>
+          </div>
+          <div class="metric-card">
+            <span class="eyebrow">Estimated Data Saved</span>
+            <strong class="metric-card__value" id="metric-saved-mb">0 MB</strong>
+            <span class="metric-card__sub">Upstream FLAC bandwidth offloaded</span>
+          </div>
+          <div class="metric-card">
+            <span class="eyebrow">Cache Hit Ratio</span>
+            <strong class="metric-card__value" id="metric-hit-ratio">0%</strong>
+            <span class="metric-card__sub" id="metric-total-plays">0 total logged plays</span>
+          </div>
+        </div>
+
+        <div class="route-strip" id="route-breakdown-strip">
+          <span class="eyebrow">Hits by Route</span>
+          <div class="route-pills" id="route-pills"></div>
+        </div>
+
+        <div class="community-split">
+          <!-- Real-Time Stream Log -->
+          <div class="panel-box">
+            <div class="panel-box__head">
+              <h3>Real-Time Activity Feed</h3>
+              <span class="live-dot-label"><span class="live-dot"></span>Live 8s sync</span>
+            </div>
+            <div class="feed-list" id="recent-plays-feed">
+              <p class="empty-note">Waiting for live stream events…</p>
+            </div>
+          </div>
+
+          <!-- Top Cached Tracks -->
+          <div class="panel-box">
+            <div class="panel-box__head">
+              <h3>Top Cached Tracks (30-Day TTL)</h3>
+              <span class="panel-box__sub">Shared across Master &amp; Splits</span>
+            </div>
+            <div class="track-table track-table--compact" id="top-cached-table">
+              <p class="empty-note">No cached streams yet. Play any track to seed the shared cache.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- DONATE ACCOUNT POOLS SECTION (QOBUZ & TIDAL) -->
+      <section class="portal-section" data-section="donate">
+        <div class="section__head">
+          <div>
+            <h2 class="section__title">Donate Streaming Accounts</h2>
+            <p class="section__sub">Keep the Direct Qobuz &amp; Direct Tidal (Hi-Res + Dolby Atmos) pools fast and resilient against rate limits. Submissions are verified live and tokens remain strictly server-side.</p>
+          </div>
+          <div class="section__tools">
+            <div class="donate-service-tabs" role="tablist" aria-label="Account donation provider">
+              <button class="donate-tab-btn is-active" data-donate-tab="qobuz" onclick="switchDonateService('qobuz')">Donate Qobuz</button>
+              <button class="donate-tab-btn" data-donate-tab="tidal" onclick="switchDonateService('tidal')">Donate Tidal · Dolby Atmos</button>
+            </div>
+            <span class="status-pill" id="donate-pool-stats">Checking pools…</span>
+          </div>
+        </div>
+
+        <div id="donate-panel-qobuz">
+        <div class="donate-grid">
+          <article class="panel-box">
+            <div class="panel-box__head">
+              <h3>How to Collect Qobuz Credentials</h3>
+              <span class="panel-box__sub">Web Player &amp; App Config</span>
+            </div>
+            <div class="steps-list">
+              <div class="step-card">
+                <span class="step-card__num">01</span>
+                <div>
+                  <strong>Open play.qobuz.com &amp; DevTools</strong>
+                  <p>Sign into your active Qobuz Hi-Fi / Studio account in Chrome or Edge, press <code>F12</code>, open the <strong>Network</strong> tab, and filter by <code>api.json</code>.</p>
+                </div>
+              </div>
+              <div class="step-card">
+                <span class="step-card__num">02</span>
+                <div>
+                  <strong>Copy Token, User ID &amp; Country</strong>
+                  <p>Play or search a track, click any <code>api.json/0.2</code> request, and copy header <code>X-User-Auth-Token</code> (your <strong>Token</strong>) and <code>X-App-Id</code>. Your <strong>User ID</strong> and <strong>Country</strong> (<code>JP</code>, <code>US</code>, <code>GB</code>, etc.) appear in the <code>user/login</code> JSON or are auto-detected on submit.</p>
+                </div>
+              </div>
+              <div class="step-card">
+                <span class="step-card__num">03</span>
+                <div>
+                  <strong>Collect <code>app_id</code> &amp; <code>app_secret</code> (New Token Version)</strong>
+                  <p>Recent Qobuz tokens require the matching 32-char <code>app_secret</code> for signed stream URLs. Search loaded <code>bundle.*.js</code> in DevTools for <code>production:{api:{appId</code> (or copy <code>app_id</code> + <code>secrets</code> from your <code>qobuz-dl</code> / <code>streamrip</code> config).</p>
+                </div>
+              </div>
+              <div class="step-card">
+                <span class="step-card__num">04</span>
+                <div>
+                  <strong>Live Verification &amp; Rotation</strong>
+                  <p>When you submit below, ReZenOnance probes Qobuz <code>user/login</code> + a signed FLAC <code>track/getFileUrl</code> stream test. Passing accounts immediately enter load-balanced rotation.</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="panel-box">
+            <div class="panel-box__head">
+              <h3>Verify &amp; Donate Qobuz Credentials</h3>
+              <span class="panel-box__sub">Only paid streamable accounts accepted</span>
+            </div>
+            <form class="donate-form" id="donate-qobuz-form" onsubmit="submitDonateAccount(event)">
+              <div class="donate-row-2">
+                <div class="field-group">
+                  <label class="field-label" for="donate-country">Country Code</label>
+                  <select id="donate-country" class="portal-select" style="width:100%;">
+                    <option value="JP">JP — Japan</option>
+                    <option value="US">US — United States</option>
+                    <option value="GB">GB — United Kingdom</option>
+                    <option value="FR">FR — France</option>
+                    <option value="DE">DE — Germany</option>
+                  </select>
+                </div>
+                <div class="field-group" id="donate-country-custom-wrap" hidden>
+                  <label class="field-label" for="donate-country-custom">Custom 2-Letter Code</label>
+                  <input id="donate-country-custom" class="portal-input" placeholder="e.g. SG" maxlength="2" style="text-transform:uppercase;" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="donate-userid">User ID (optional)</label>
+                  <input id="donate-userid" class="portal-input" placeholder="Auto-detected if left blank" />
+                </div>
+              </div>
+
+              <div class="donate-row-2">
+                <div class="field-group">
+                  <label class="field-label" for="donate-appid">app_id</label>
+                  <input id="donate-appid" class="portal-input" placeholder="e.g. 312369995" required />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="donate-appsecret">app_secret</label>
+                  <input id="donate-appsecret" type="password" class="portal-input" placeholder="32-char Qobuz app_secret" required />
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="donate-token">User Auth Token</label>
+                <input id="donate-token" type="password" class="portal-input" placeholder="Paste Qobuz user_auth_token..." required />
+              </div>
+
+              <button type="submit" class="btn btn--solid" id="btn-donate-submit">Verify &amp; Add Qobuz Account</button>
+            </form>
+            <div class="feedback-banner" id="donate-feedback" hidden></div>
+          </article>
+        </div>
+        </div>
+
+        <div id="donate-panel-tidal" hidden>
+        <div class="donate-grid">
+          <article class="panel-box">
+            <div class="panel-box__head">
+              <h3>How to Collect Tidal Credentials</h3>
+              <span class="panel-box__sub">OAuth Refresh / Bearer &amp; Dolby Atmos</span>
+            </div>
+            <div class="steps-list">
+              <div class="step-card">
+                <span class="step-card__num">01</span>
+                <div>
+                  <strong>Authenticate a Tidal Session</strong>
+                  <p>Sign into an active Tidal HiFi / Premium account using <code>tiddl auth login</code>, <code>tidal-dl-ng</code>, or open <code>listen.tidal.com</code> in Chrome/Edge.</p>
+                </div>
+              </div>
+              <div class="step-card">
+                <span class="step-card__num">02</span>
+                <div>
+                  <strong>Copy Refresh Token or Bearer Token</strong>
+                  <p>Grab the <code>refresh_token</code> (<code>o2_refresh</code> JWT) from <code>~/tiddl.json</code> / <code>~/.config/tidal_dl_ng/token.json</code>, OR press <code>F12 &rarr; Network</code>, filter <code>oauth2/token</code>, and copy <code>refresh_token</code> / <code>access_token</code>.</p>
+                </div>
+              </div>
+              <div class="step-card">
+                <span class="step-card__num">03</span>
+                <div>
+                  <strong>Country Code &amp; Optional Client ID / Secret</strong>
+                  <p>Select your account region (<code>NZ</code>, <code>US</code>, <code>GB</code>, etc.). <strong>User ID</strong> and standard JWT <code>cid</code> (e.g. <code>13319</code>) are auto-detected — only fill <code>client_id</code>/<code>client_secret</code> for custom Developer Portal or PKCE tokens.</p>
+                </div>
+              </div>
+              <div class="step-card">
+                <span class="step-card__num">04</span>
+                <div>
+                  <strong>Live Hi-Res &amp; Dolby Atmos Verification</strong>
+                  <p>On submit, ReZen verifies OAuth token exchange, checks <code>/subscription</code> for active Premium/Hi-Res access, and tests a live FLAC stream before enabling <code>/p/tidal</code> rotation.</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="panel-box">
+            <div class="panel-box__head">
+              <h3>Verify &amp; Donate Tidal Account</h3>
+              <span class="panel-box__sub">Hi-Res FLAC &amp; Dolby Atmos Ready</span>
+            </div>
+            <form class="donate-form" id="donate-tidal-form" onsubmit="submitDonateTidalAccount(event)">
+              <div class="donate-row-2">
+                <div class="field-group">
+                  <label class="field-label" for="donate-tidal-country">Country Code</label>
+                  <select id="donate-tidal-country" class="portal-select" style="width:100%;">
+                    <option value="NZ">NZ — New Zealand</option>
+                    <option value="US">US — United States</option>
+                    <option value="GB">GB — United Kingdom</option>
+                    <option value="AU">AU — Australia</option>
+                    <option value="CA">CA — Canada</option>
+                  </select>
+                </div>
+                <div class="field-group" id="donate-tidal-country-custom-wrap" hidden>
+                  <label class="field-label" for="donate-tidal-country-custom">Custom 2-Letter Code</label>
+                  <input id="donate-tidal-country-custom" class="portal-input" placeholder="e.g. DE" maxlength="2" style="text-transform:uppercase;" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="donate-tidal-userid">User ID (optional)</label>
+                  <input id="donate-tidal-userid" class="portal-input" placeholder="Auto-detected from token" />
+                </div>
+              </div>
+
+              <div class="donate-row-2">
+                <div class="field-group">
+                  <label class="field-label" for="donate-tidal-clientid">Client ID (optional)</label>
+                  <input id="donate-tidal-clientid" class="portal-input" placeholder="Auto-matched if left blank" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="donate-tidal-clientsecret">Client Secret (optional)</label>
+                  <input id="donate-tidal-clientsecret" type="password" class="portal-input" placeholder="Optional confidential secret" />
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="donate-tidal-token">Tidal Refresh Token or Access Token</label>
+                <input id="donate-tidal-token" type="password" class="portal-input" placeholder="Paste Tidal o2_refresh or o2_access token..." required />
+              </div>
+
+              <button type="submit" class="btn btn--solid" id="btn-donate-tidal-submit">Verify &amp; Add Tidal Account</button>
+            </form>
+            <div class="feedback-banner" id="donate-tidal-feedback" hidden></div>
+          </article>
+        </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MINI AUDITION PLAYER BAR -->
+  <div class="mini-bar" id="mini-player" hidden>
+    <div class="mini-bar__track">
+      <div class="mini-bar__art" id="mini-art"></div>
+      <div class="mini-bar__meta">
+        <strong id="mini-title">Not playing</strong>
+        <span id="mini-artist">—</span>
+      </div>
+    </div>
+    <div class="mini-bar__controls">
+      <button class="play-btn play-btn--sm" id="mini-toggle-btn" onclick="toggleMiniPlay()" aria-label="Play or pause preview">
+        <svg id="mini-play-icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.4v13.2L19 12z"/></svg>
+      </button>
+      <div class="mini-bar__progress-wrap">
+        <span id="mini-time-cur">0:00</span>
+        <div class="mini-bar__bar"><span id="mini-bar-fill"></span></div>
+        <span id="mini-time-dur">0:00</span>
+      </div>
+    </div>
+    <div class="mini-bar__right">
+      <a href="/player" id="mini-open-player" class="btn btn--solid btn--sm">Full /player</a>
+      <button class="icon-btn icon-btn--tiny" onclick="stopMiniPlayer()" aria-label="Close preview">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- QR MODAL -->
+  <div class="modal-backdrop" id="qr-modal" hidden onclick="if (event.target === this) closeQrModal()">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+      <div class="modal__head">
+        <h2 id="qr-modal-title">Scan Addon Manifest</h2>
+        <button class="icon-btn icon-btn--tiny" onclick="closeQrModal()" aria-label="Close modal">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="qr-box">
+        <img id="qr-image" alt="Addon manifest QR code" width="220" height="220" />
+        <code id="qr-url-label"></code>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="portal-toast" hidden role="status"></div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

@@ -6,6 +6,7 @@ import Fastify from 'fastify';
 import fastifyCookie from '@fastify/cookie';
 import { loadConfig, type Config } from './config.js';
 import { homePage, legacyTvPage } from './home.js';
+import { getAsset, getPlayerPage, getPlayerAsset } from './static-assets.js';
 import { TtlCache } from './cache.js';
 import { AppError, badRequest, notFound } from './errors.js';
 import { normalizeTrack, streamResponse, upstreamIdFromPublicId } from './normalize.js';
@@ -18,7 +19,18 @@ import {
   verifyAdminPassword,
   benchmarkAndVerifyAddon,
   renderAdminHtml,
+  isGatewayFrozen,
+  setGatewayFreeze,
 } from './admin.js';
+import {
+  communityCache,
+  buildCanonicalKey,
+  bareCanonicalKey,
+  resolveProviderSlug,
+  isUpstreamUrlExpired,
+} from './community-cache.js';
+import { qobuzPool, QOBUZ_COUNTRIES, type QobuzAccountInput } from './qobuz-pool.js';
+import { tidalPool, TIDAL_COUNTRIES, type TidalAccountInput } from './tidal-pool.js';
 import {
   type AuthSession,
   createAuthToken,
@@ -32,10 +44,27 @@ import {
   exchangeDiscordCode,
   fetchDiscordProfile,
 } from './auth.js';
+import { YouTubeMusicProvider } from './innertube.js';
+import { fetchLyrics, type LyricsProviderChoice } from './lyrics.js';
+import {
+  YTAuthError,
+  clearAccountCache,
+  fetchArtist,
+  fetchBrowse,
+  fetchHome,
+  fetchLibrary,
+  fetchSearchBundle,
+  getAccount,
+  parseCookieInput,
+  type YTTrackItem,
+} from './ytmusic.js';
 import { AddonDatabase } from './db.js';
 import type { QobuzProvider, Quality, PublicTrack } from './types.js';
 
 const config = loadConfig();
+communityCache.configure(config);
+qobuzPool.configure(config);
+tidalPool.configure(config);
 const app = Fastify({ logger: { redact: ['req.headers.authorization', 'req.headers.cookie', '*.url'] } });
 const db = new AddonDatabase(config);
 const racingEngine = createProvider(config);
@@ -87,7 +116,9 @@ app.addHook('onRequest', async (request, reply) => {
 });
 
 const manifests = {
-  root: { id: 'com.bitchord.qobuz', name: 'Qobuz', version: '1.0.0' },
+  root: { id: 'com.bitchord.qobuz', name: 'ReZen', version: '1.0.0' },
+  qobuz: { id: 'com.bitchord.qobuz.direct', name: 'Direct Qobuz', version: '1.0.0' },
+  tidal: { id: 'com.bitchord.qobuz.tidal', name: 'Direct Tidal (Dolby Atmos)', version: '1.0.0' },
   qobuzdl: { id: 'com.bitchord.qobuz.qobuzdl', name: 'Legacy Source', version: '1.0.0' },
   lastbabe: { id: 'com.bitchord.qobuz.lastbabe', name: 'LastBabe Source', version: '1.0.0' },
   monochrome: { id: 'com.bitchord.qobuz.monochrome', name: 'Monochrome Lossless', version: '1.0.0' },
@@ -101,15 +132,39 @@ let totalSearchesServed = 612450;
 
 app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(homePage));
 app.get('/tv', async (_request, reply) => reply.type('text/html; charset=utf-8').send(legacyTvPage));
+app.get('/player', async (_request, reply) => reply.type('text/html; charset=utf-8').send(getPlayerPage()));
+app.get('/player/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(getPlayerPage()));
+app.get<{ Params: { filename: string } }>('/player/assets/:filename', async (request, reply) => {
+  const asset = getPlayerAsset(request.params.filename);
+  if (!asset) return reply.code(404).send('Player asset not found');
+  return reply.type(asset.contentType).header('Cache-Control', 'public, max-age=86400, s-maxage=86400').send(asset.content);
+});
+app.get<{ Params: { '*': string } }>('/player/assets/*', async (request, reply) => {
+  const asset = getPlayerAsset(request.params['*']);
+  if (!asset) return reply.code(404).send('Player asset not found');
+  return reply.type(asset.contentType).header('Cache-Control', 'public, max-age=86400, s-maxage=86400').send(asset.content);
+});
+app.get<{ Params: { filename: string } }>('/assets/:filename', async (request, reply) => {
+  const asset = getAsset(request.params.filename);
+  if (!asset) return reply.code(404).send('Asset not found');
+  return reply.type(asset.contentType).header('Cache-Control', 'public, max-age=86400, s-maxage=86400').send(asset.content);
+});
+app.get<{ Params: { '*': string } }>('/assets/*', async (request, reply) => {
+  const asset = getAsset(request.params['*']);
+  if (!asset) return reply.code(404).send('Asset not found');
+  return reply.type(asset.contentType).header('Cache-Control', 'public, max-age=86400, s-maxage=86400').send(asset.content);
+});
 app.get('/health', async () => ({ ok: true }));
 
 app.get('/api/telemetry', async () => {
+  const poolSummary = qobuzPool.getPublicSummarySync();
+  const tidalSummary = tidalPool.getPublicSummarySync();
   const sources = ('getSources' in (racingEngine as any) ? (racingEngine as RacingProvider).getSources() : []).map(s => ({
     name: s.name,
-    route: s.id === 'monochrome' ? '/c' : s.id === 'instable' ? '/f' : `/ext/${s.id}`,
+    route: s.id === 'qobuz' ? '/p/qobuz' : s.id === 'tidal' ? '/p/tidal' : s.id === 'monochrome' ? '/c' : s.id === 'instable' ? '/f' : `/ext/${s.id}`,
     status: s.enabled !== false ? 'operational' : 'disabled',
-    quality: s.id === 'monochrome' ? '24-bit / 192 kHz FLAC' : 'FLAC Lossless',
-    latency: s.lastLatencyMs ?? (s.id === 'monochrome' ? 310 : 380),
+    quality: s.id === 'tidal' ? '24-bit FLAC · Dolby Atmos' : s.id === 'qobuz' || s.id === 'monochrome' ? '24-bit / 192 kHz FLAC' : 'FLAC Lossless',
+    latency: s.lastLatencyMs ?? (s.id === 'qobuz' ? 240 : s.id === 'tidal' ? 260 : s.id === 'monochrome' ? 310 : 380),
   }));
 
   const mem = process.memoryUsage();
@@ -126,6 +181,8 @@ app.get('/api/telemetry', async () => {
     uptimeFormatted: `${days > 0 ? days + 'd ' : ''}${hours}h ${mins}m ${secs}s`,
     totalSongsServed: totalStreamsServed,
     totalSearchesServed: totalSearchesServed,
+    qobuzPool: poolSummary,
+    tidalPool: tidalSummary,
     system: {
       memoryUsedMb: Math.round(mem.rss / 1024 / 1024),
       heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
@@ -135,6 +192,8 @@ app.get('/api/telemetry', async () => {
       arch: process.arch,
     },
     sources: sources.length > 0 ? sources : [
+      { name: 'Direct Qobuz Pool', route: '/p/qobuz', status: 'operational', quality: '24-bit / 192 kHz FLAC', latency: 240 },
+      { name: 'Direct Tidal Pool', route: '/p/tidal', status: 'operational', quality: '24-bit FLAC · Dolby Atmos', latency: 260 },
       { name: 'Monochrome Lossless Core', route: '/c', status: 'operational', quality: '24-bit / 192 kHz FLAC', latency: 310 },
       { name: 'Arcod Lossless Core', route: '/f', status: 'operational', quality: 'FLAC Lossless', latency: 380 },
     ],
@@ -167,6 +226,46 @@ function resolveTracker(cookieValue?: string, zombieValue?: string, headerZombie
   return randomBytes(24).toString('hex');
 }
 
+function normalizeReturnPath(value?: string): string | null {
+  if (!value || typeof value !== 'string') return null;
+  if (!value.startsWith('/') || value.startsWith('//')) return null;
+  return value.slice(0, 512);
+}
+
+function getYouTubeMusicCookie(request: any): string | null {
+  const raw = request.cookies['__rz_yt'];
+  if (!raw) return null;
+  const unsigned = request.unsignCookie(raw);
+  return unsigned.valid && unsigned.value ? unsigned.value : null;
+}
+
+/** Sign InnerTube song rows into the same public track contract as every other provider. */
+function toYouTubePublicTracks(
+  videos: YTTrackItem[],
+  album?: string,
+  limit = 300,
+  fallbackArtwork?: string,
+): PublicTrack[] {
+  const signed: PublicTrack[] = [];
+  for (const video of videos.slice(0, limit)) {
+    try {
+      signed.push(normalizeTrack({
+        upstreamId: `yt:${video.videoId}`,
+        title: video.title,
+        artist: video.artist,
+        album: video.album ?? album,
+        duration: video.duration,
+        artworkURL: video.artworkURL ?? fallbackArtwork,
+        format: 'aac',
+        audioQuality: 'YT MUSIC · HIGH',
+      }, config.idSecret));
+    } catch {
+      // Skip unusable library entries rather than failing the whole page.
+    }
+  }
+  return signed;
+}
+
 app.get('/api/auth/config', async () => ({
   supabaseUrl: config.supabaseUrl,
   supabaseKey: config.supabaseKey,
@@ -183,20 +282,28 @@ app.get('/api/auth/providers', async () => ({
   guest: true,
 }));
 
-app.get('/api/auth/google/login', async (request, reply) => {
+app.get<{ Querystring: { next?: string } }>('/api/auth/google/login', async (request, reply) => {
   if (!config.googleClientId || !config.googleClientSecret) {
     return reply.redirect('/?auth_error=' + encodeURIComponent('Google OAuth is not configured on this server. Please use Instant Access or configure GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET.'));
   }
   const baseUrl = getBaseUrl(request, config);
   const redirectUri = `${baseUrl}/api/auth/google/callback`;
   const state = randomBytes(16).toString('hex');
+  const next = normalizeReturnPath(request.query.next);
   reply.setCookie('__rz_oauth_state', state, {
     path: '/',
     httpOnly: true,
     sameSite: 'lax',
     maxAge: 600,
   });
-  return reply.redirect(getGoogleAuthUrl({ clientId: config.googleClientId, redirectUri, state }));
+  if (next) {
+    reply.setCookie('__rz_oauth_next', next, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 600 });
+  }
+  return reply.redirect(getGoogleAuthUrl({
+    clientId: config.googleClientId,
+    redirectUri,
+    state,
+  }));
 });
 
 app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/api/auth/google/callback', async (request, reply) => {
@@ -236,7 +343,10 @@ app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/ap
       secure: process.env.NODE_ENV === 'production',
       maxAge: 60 * 60 * 24 * 30,
     });
-    return reply.redirect('/?auth=success');
+    const next = request.cookies['__rz_oauth_next'];
+    reply.clearCookie('__rz_oauth_next', { path: '/' });
+    const redirectTo = normalizeReturnPath(next) ?? '/?auth=success';
+    return reply.redirect(`${redirectTo}${redirectTo.includes('?') ? '&' : '?'}auth=success`);
   } catch (err: any) {
     return reply.redirect('/?auth_error=' + encodeURIComponent(err.message || 'Google authentication failed'));
   }
@@ -366,6 +476,210 @@ app.get('/api/auth/me', async (request, reply) => {
     tracker,
   });
 });
+
+/** Shape InnerTube shelves so the player can render cards + playable rows. */
+function mapYouTubeShelves(
+  shelves: Array<{ title: string; subtitle?: string; tracks: YTTrackItem[]; collections: unknown[] }>,
+) {
+  return shelves
+    .map((shelf) => ({
+      title: shelf.title,
+      subtitle: shelf.subtitle,
+      tracks: toYouTubePublicTracks(shelf.tracks, undefined, 40),
+      collections: shelf.collections,
+    }))
+    .filter((shelf) => shelf.tracks.length > 0 || shelf.collections.length > 0);
+}
+
+function youtubeSessionCookieOptions() {
+  return {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'lax' as const,
+    secure: process.env.NODE_ENV === 'production',
+    signed: true,
+    maxAge: 60 * 60 * 24 * 30,
+  };
+}
+
+app.post<{ Body?: { cookies?: string } }>('/api/ytmusic/session', async (request, reply) => {
+  let cookie: string;
+  try {
+    cookie = parseCookieInput(request.body?.cookies ?? '');
+  } catch (error: any) {
+    return reply.code(400).header('Cache-Control', 'private, no-store').send({
+      connected: false,
+      error: error?.message || 'Could not read those cookies.',
+    });
+  }
+
+  try {
+    const account = await getAccount(cookie);
+    reply.setCookie('__rz_yt', cookie, youtubeSessionCookieOptions());
+    return reply.header('Cache-Control', 'private, no-store').send({ connected: true, user: account });
+  } catch (error: any) {
+    return reply.code(401).header('Cache-Control', 'private, no-store').send({
+      connected: false,
+      error:
+        error instanceof YTAuthError
+          ? error.message
+          : 'YouTube Music rejected those cookies. Copy a fresh Cookie header while signed in.',
+    });
+  }
+});
+
+app.get('/api/ytmusic/status', async (request, reply) => {
+  const cookie = getYouTubeMusicCookie(request);
+  if (!cookie) {
+    return reply.header('Cache-Control', 'private, no-store').send({ connected: false, user: null });
+  }
+  try {
+    const user = await getAccount(cookie);
+    return reply.header('Cache-Control', 'private, no-store').send({ connected: true, user });
+  } catch {
+    return reply.header('Cache-Control', 'private, no-store').send({ connected: false, user: null, expired: true });
+  }
+});
+
+app.delete('/api/ytmusic/session', async (request, reply) => {
+  const cookie = getYouTubeMusicCookie(request);
+  if (cookie) clearAccountCache(cookie);
+  reply.clearCookie('__rz_yt', { path: '/' });
+  return reply.header('Cache-Control', 'private, no-store').send({ connected: false });
+});
+
+app.get('/api/ytmusic/home', async (request, reply) => {
+  const cookie = getYouTubeMusicCookie(request);
+  try {
+    const shelves = await fetchHome(cookie ?? undefined);
+    return reply.header('Cache-Control', 'private, no-store').send({
+      connected: Boolean(cookie),
+      shelves: mapYouTubeShelves(shelves),
+    });
+  } catch (error: any) {
+    if (error instanceof YTAuthError) {
+      return reply.code(401).header('Cache-Control', 'private, no-store').send({ connected: false, error: error.message, shelves: [] });
+    }
+    return reply.code(502).send({ connected: Boolean(cookie), error: 'YouTube Music home is unavailable right now.', shelves: [] });
+  }
+});
+
+app.get('/api/ytmusic/library', async (request, reply) => {
+  const cookie = getYouTubeMusicCookie(request);
+  if (!cookie) {
+    return reply.code(401).header('Cache-Control', 'private, no-store').send({ connected: false, playlists: [] });
+  }
+  try {
+    const playlists = await fetchLibrary(cookie);
+    return reply.header('Cache-Control', 'private, no-store').send({ connected: true, playlists });
+  } catch (error: any) {
+    if (error instanceof YTAuthError) {
+      return reply.code(401).header('Cache-Control', 'private, no-store').send({
+        connected: false,
+        playlists: [],
+        error: 'YouTube Music session expired — reconnect with fresh cookies.',
+      });
+    }
+    return reply.code(502).header('Cache-Control', 'private, no-store').send({ connected: true, playlists: [], error: 'YouTube Music library is unavailable.' });
+  }
+});
+
+app.get<{ Params: { id: string }; Querystring: { params?: string } }>('/api/ytmusic/browse/:id', async (request, reply) => {
+  const id = request.params.id;
+  if (!/^[A-Za-z0-9_-]{2,128}$/.test(id)) throw badRequest('invalid YouTube Music id');
+  const cookie = getYouTubeMusicCookie(request);
+  try {
+    const page = await fetchBrowse(cookie ?? undefined, id, request.query.params);
+    return reply.header('Cache-Control', 'private, no-store').send({
+      id,
+      header: page.header,
+      tracks: toYouTubePublicTracks(
+        page.tracks,
+        page.header?.kind === 'album' ? page.header.title : undefined,
+        300,
+        page.header?.thumbnail,
+      ),
+      shelves: mapYouTubeShelves(page.shelves),
+    });
+  } catch (error: any) {
+    if (error instanceof YTAuthError) {
+      return reply.code(401).send({ error: 'YouTube Music session expired — reconnect.', tracks: [] });
+    }
+    if (error instanceof AppError) throw error;
+    return reply.code(502).send({ error: 'Could not load this YouTube Music page.', tracks: [] });
+  }
+});
+
+app.get<{ Params: { id: string }; Querystring: { params?: string } }>('/api/ytmusic/artist/:id', async (request, reply) => {
+  const id = request.params.id;
+  if (!/^[A-Za-z0-9_-]{2,128}$/.test(id)) throw badRequest('invalid YouTube Music artist id');
+  const cookie = getYouTubeMusicCookie(request);
+  try {
+    const page = await fetchArtist(cookie ?? undefined, id, request.query.params);
+    return reply.header('Cache-Control', 'private, no-store').send({
+      id,
+      header: page.header,
+      tracks: toYouTubePublicTracks(page.tracks),
+      shelves: mapYouTubeShelves(page.shelves),
+    });
+  } catch (error: any) {
+    if (error instanceof YTAuthError) {
+      return reply.code(401).send({ error: 'YouTube Music session expired — reconnect.', tracks: [] });
+    }
+    if (error instanceof AppError) throw error;
+    return reply.code(502).send({ error: 'Could not load this artist.', tracks: [] });
+  }
+});
+
+app.get<{ Querystring: { q?: string; filter?: string } }>('/api/ytmusic/search', async (request, reply) => {
+  const query = request.query.q?.trim();
+  if (!query) throw badRequest('q is required');
+  const cookie = getYouTubeMusicCookie(request);
+  try {
+    const results = await fetchSearchBundle(cookie ?? undefined, query);
+    return reply.header('Cache-Control', 'private, no-store').send({
+      query,
+      tracks: toYouTubePublicTracks(results.tracks, undefined, 40),
+      albums: results.albums,
+      artists: results.artists,
+      playlists: results.playlists,
+    });
+  } catch (error: any) {
+    if (error instanceof YTAuthError) {
+      return reply.code(401).send({ error: 'YouTube Music session expired — reconnect.', tracks: [] });
+    }
+    return reply.code(502).send({ error: 'YouTube Music search is unavailable.', tracks: [] });
+  }
+});
+
+app.get<{ Querystring: { title?: string; artist?: string; album?: string; duration?: string; provider?: string; isrc?: string } }>(
+  '/api/lyrics',
+  async (request, reply) => {
+    const title = request.query.title?.trim();
+    const artist = request.query.artist?.trim();
+    if (!title || !artist) throw badRequest('title and artist are required');
+    const providerRaw = (request.query.provider ?? 'auto').toLowerCase();
+    const provider: LyricsProviderChoice = providerRaw === 'youlyplus' || providerRaw === 'lrclib' ? providerRaw : 'auto';
+    const durationNum = request.query.duration ? Number(request.query.duration) : undefined;
+    const lyrics = await fetchLyrics({
+      title,
+      artist,
+      album: request.query.album?.trim() || undefined,
+      duration: Number.isFinite(durationNum) ? durationNum : undefined,
+      provider,
+      isrc: request.query.isrc?.trim() || undefined,
+    });
+    if (!lyrics) {
+      return reply.code(404).header('Cache-Control', 'public, max-age=120, s-maxage=3600').send({
+        provider: null,
+        synced: false,
+        wordSynced: false,
+        lines: [],
+      });
+    }
+    return reply.header('Cache-Control', 'public, max-age=300, s-maxage=86400, stale-while-revalidate=604800').send(lyrics);
+  },
+);
 
 app.post<{ Body?: { email?: string; customSlug?: string; zombieTracker?: string; hardwareFingerprint?: string } }>(
   '/api/user/claim-addon',
@@ -505,7 +819,7 @@ app.get('/api/admin/overview', async (request, reply) => {
   const { total } = await db.getAllUserAddons({ limit: 1 });
   const sources = 'getSources' in (racingEngine as any) ? (racingEngine as RacingProvider).getSources() : [];
   const activeProviders = sources.filter(s => s.enabled !== false).length;
-  return reply.send({ ok: true, totalAddons: total, activeProviders, providersCount: sources.length });
+  return reply.send({ ok: true, totalAddons: total, activeProviders, providersCount: sources.length, frozen: isGatewayFrozen() });
 });
 
 app.get<{ Querystring: { search?: string; filter?: 'all' | 'active' | 'revoked'; limit?: string; offset?: string } }>(
@@ -633,7 +947,280 @@ app.delete<{ Params: { id: string } }>(
   }
 );
 
+app.get('/api/community', async (_request, reply) => {
+  const stats = await communityCache.getStatsAsync();
+  return reply.header('Cache-Control', 'no-store, max-age=0').send(stats);
+});
+
+app.post<{ Body?: { freeze?: boolean } }>(
+  '/api/admin/freeze',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const freeze = request.body?.freeze === true;
+    setGatewayFreeze(freeze);
+    return reply.send({ ok: true, frozen: freeze });
+  }
+);
+
+app.post(
+  '/api/admin/cache/clear',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    communityCache.clear();
+    return reply.send({ ok: true, cleared: true });
+  }
+);
+
+// Public Direct Qobuz Pool summary (never exposes tokens or secrets)
+app.get('/api/qobuz/pool-summary', async (_request, reply) => {
+  const summary = await qobuzPool.getPublicSummary();
+  return reply.header('Cache-Control', 'no-store, max-age=0').send({
+    ok: true,
+    summary,
+    countries: QOBUZ_COUNTRIES,
+  });
+});
+
+// Community Donation: verifies token + app_id + app_secret live against Qobuz before adding to pool
+app.post<{ Body?: Partial<QobuzAccountInput> }>(
+  '/api/qobuz/donate',
+  async (request, reply) => {
+    const body = request.body ?? {};
+    const result = await qobuzPool.verifyAndAddAccount({
+      countryCode: body.countryCode,
+      userId: body.userId,
+      userAuthToken: String(body.userAuthToken ?? ''),
+      appId: String(body.appId ?? ''),
+      appSecret: String(body.appSecret ?? ''),
+      source: 'donated',
+    });
+
+    if (!result.ok) {
+      return reply.code(400).send({ ok: false, error: result.error || 'Verification failed' });
+    }
+
+    const summary = await qobuzPool.getPublicSummary();
+    return reply.send({
+      ok: true,
+      message: 'Verified & added to the live Direct Qobuz streaming pool. Thank you!',
+      account: result.account,
+      summary,
+    });
+  }
+);
+
+// Admin: Manage Direct Qobuz Account Pool
+app.get('/api/admin/qobuz-accounts', async (request, reply) => {
+  if (!requireAdminAuth(request, reply)) return;
+  const data = await qobuzPool.listAdminAccounts();
+  return reply.header('Cache-Control', 'no-store, max-age=0').send({
+    ok: true,
+    ...data,
+    countries: QOBUZ_COUNTRIES,
+  });
+});
+
+app.post<{ Body?: Partial<QobuzAccountInput> }>(
+  '/api/admin/qobuz-accounts',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const body = request.body ?? {};
+    const result = await qobuzPool.verifyAndAddAccount({
+      countryCode: body.countryCode,
+      userId: body.userId,
+      userAuthToken: String(body.userAuthToken ?? ''),
+      appId: String(body.appId ?? ''),
+      appSecret: String(body.appSecret ?? ''),
+      source: 'admin',
+    });
+
+    if (!result.ok) {
+      return reply.code(400).send({ ok: false, error: result.error || 'Account verification failed' });
+    }
+    return reply.send({ ok: true, account: result.account, verification: result.verification });
+  }
+);
+
+app.post<{ Params: { id: string } }>(
+  '/api/admin/qobuz-accounts/:id/check',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const account = await qobuzPool.checkAccountHealth(request.params.id);
+    if (!account) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, account });
+  }
+);
+
+app.post('/api/admin/qobuz-accounts/check-all', async (request, reply) => {
+  if (!requireAdminAuth(request, reply)) return;
+  const accounts = await qobuzPool.checkAllHealth();
+  return reply.send({ ok: true, accounts, summary: qobuzPool.getPublicSummarySync() });
+});
+
+app.post<{ Params: { id: string }; Body?: { enabled?: boolean } }>(
+  '/api/admin/qobuz-accounts/:id/toggle',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const account = await qobuzPool.setAccountEnabled(request.params.id, request.body?.enabled !== false);
+    if (!account) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, account });
+  }
+);
+
+app.delete<{ Params: { id: string } }>(
+  '/api/admin/qobuz-accounts/:id',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const removed = await qobuzPool.removeAccount(request.params.id);
+    if (!removed) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, id: request.params.id });
+  }
+);
+
+// Public Direct Tidal Pool summary (never exposes tokens or secrets)
+app.get('/api/tidal/pool-summary', async (_request, reply) => {
+  const summary = await tidalPool.getPublicSummary();
+  return reply.header('Cache-Control', 'no-store, max-age=0').send({
+    ok: true,
+    summary,
+    countries: TIDAL_COUNTRIES,
+  });
+});
+
+// Community Donation: verifies Tidal token + subscription + Hi-Res/Atmos stream live before adding to pool
+app.post<{ Body?: Partial<TidalAccountInput> }>(
+  '/api/tidal/donate',
+  async (request, reply) => {
+    const body = request.body ?? {};
+    const result = await tidalPool.verifyAndAddAccount({
+      countryCode: body.countryCode,
+      userId: body.userId,
+      token: body.token ? String(body.token) : undefined,
+      refreshToken: body.refreshToken ? String(body.refreshToken) : undefined,
+      accessToken: body.accessToken ? String(body.accessToken) : undefined,
+      clientId: body.clientId ? String(body.clientId) : undefined,
+      clientSecret: body.clientSecret ? String(body.clientSecret) : undefined,
+      skipStreamProbe: false,
+      source: 'donated',
+    });
+
+    if (!result.ok) {
+      return reply.code(400).send({ ok: false, error: result.error || 'Tidal verification failed' });
+    }
+
+    const summary = await tidalPool.getPublicSummary();
+    return reply.send({
+      ok: true,
+      message: 'Verified & added to the live Direct Tidal (Hi-Res & Dolby Atmos) pool. Thank you!',
+      account: result.account,
+      summary,
+    });
+  }
+);
+
+// Admin: Manage Direct Tidal Account Pool
+app.get('/api/admin/tidal-accounts', async (request, reply) => {
+  if (!requireAdminAuth(request, reply)) return;
+  const data = await tidalPool.listAdminAccounts();
+  return reply.header('Cache-Control', 'no-store, max-age=0').send({
+    ok: true,
+    ...data,
+    countries: TIDAL_COUNTRIES,
+  });
+});
+
+app.post<{ Body?: Partial<TidalAccountInput> }>(
+  '/api/admin/tidal-accounts',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const body = request.body ?? {};
+    const result = await tidalPool.verifyAndAddAccount({
+      countryCode: body.countryCode,
+      userId: body.userId,
+      token: body.token ? String(body.token) : undefined,
+      refreshToken: body.refreshToken ? String(body.refreshToken) : undefined,
+      accessToken: body.accessToken ? String(body.accessToken) : undefined,
+      clientId: body.clientId ? String(body.clientId) : undefined,
+      clientSecret: body.clientSecret ? String(body.clientSecret) : undefined,
+      skipStreamProbe: body.skipStreamProbe === true,
+      source: 'admin',
+    });
+
+    if (!result.ok) {
+      return reply.code(400).send({ ok: false, error: result.error || 'Tidal account verification failed' });
+    }
+    return reply.send({ ok: true, account: result.account, verification: result.verification });
+  }
+);
+
+app.post<{ Params: { id: string } }>(
+  '/api/admin/tidal-accounts/:id/check',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const account = await tidalPool.checkAccountHealth(request.params.id);
+    if (!account) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, account });
+  }
+);
+
+app.post('/api/admin/tidal-accounts/check-all', async (request, reply) => {
+  if (!requireAdminAuth(request, reply)) return;
+  const accounts = await tidalPool.checkAllHealth();
+  return reply.send({ ok: true, accounts, summary: tidalPool.getPublicSummarySync() });
+});
+
+app.post<{ Params: { id: string }; Body?: { enabled?: boolean } }>(
+  '/api/admin/tidal-accounts/:id/toggle',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const account = await tidalPool.setAccountEnabled(request.params.id, request.body?.enabled !== false);
+    if (!account) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, account });
+  }
+);
+
+app.delete<{ Params: { id: string } }>(
+  '/api/admin/tidal-accounts/:id',
+  async (request, reply) => {
+    if (!requireAdminAuth(request, reply)) return;
+    const removed = await tidalPool.removeAccount(request.params.id);
+    if (!removed) return reply.code(404).send({ ok: false, error: 'Account not found' });
+    return reply.send({ ok: true, id: request.params.id });
+  }
+);
+
+// Register master racing manifest
 registerAddon('', racingEngine, manifests.root);
+
+// Register dedicated per-provider manifests
+registerAddon('/p/qobuz', createSourceProvider(config, 'qobuz'), {
+  id: 'com.bitchord.qobuz.direct',
+  name: 'ReZen · Direct Qobuz',
+  version: '1.0.0',
+});
+registerAddon('/p/tidal', createSourceProvider(config, 'tidal'), {
+  id: 'com.bitchord.qobuz.tidal',
+  name: 'ReZen · Direct Tidal (Dolby Atmos)',
+  version: '1.0.0',
+});
+registerAddon('/p/arcod', createSourceProvider(config, 'arcod'), {
+  id: 'com.bitchord.qobuz.arcod',
+  name: 'ReZen · Arcod Lossless Core',
+  version: '1.0.0',
+});
+registerAddon('/p/monochrome', createSourceProvider(config, 'monochrome'), {
+  id: 'com.bitchord.qobuz.monochrome',
+  name: 'ReZen · Monochrome Lossless Core',
+  version: '1.0.0',
+});
+registerAddon('/p/instable', createSourceProvider(config, 'instable'), manifests.instable);
+registerAddon('/p/ytmusic', new YouTubeMusicProvider(), {
+  id: 'com.bitchord.qobuz.ytmusic',
+  name: 'ReZen · YouTube Music (InnerTubeX)',
+  version: '1.0.0',
+});
+
+// Backward compatibility routes
 registerAddon('/u/:userSlug', racingEngine, manifests.root);
 registerAddon('/a', createSourceProvider(config, 'qobuzdl'), manifests.qobuzdl);
 registerAddon('/b', createSourceProvider(config, 'lastbabe'), manifests.lastbabe);
@@ -642,111 +1229,267 @@ registerAddon('/d', createSourceProvider(config, 'deezer'), manifests.deezer);
 registerAddon('/e', createSourceProvider(config, 'eljohnzc'), manifests.eljohnzc);
 registerAddon('/f', createSourceProvider(config, 'instable'), manifests.instable);
 
+function normalizeSearchScope(prefix: string): string {
+  if (prefix === '/u/:userSlug' || prefix === '') return 'racing';
+  if (prefix === '/p/qobuz') return 'qobuz';
+  if (prefix === '/p/tidal') return 'tidal';
+  if (prefix === '/p/arcod' || prefix === '/p/instable' || prefix === '/f') return 'arcod';
+  if (prefix === '/p/monochrome' || prefix === '/c') return 'monochrome';
+  if (prefix === '/p/ytmusic') return 'ytmusic';
+  return prefix;
+}
+
 function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: string; name: string; version: string }): void {
-  const searchCache = new TtlCache<PublicTrack[]>(config.cacheTtlMs);
   const route = (pathStr: string): string => `${prefix}${pathStr}` || '/';
+  const searchScope = normalizeSearchScope(prefix);
 
   app.get(route('/manifest.json'), async (_request, reply) => reply.header('Cache-Control', 'public, max-age=3600, s-maxage=86400').send({
     ...manifest, resources: ['search', 'stream'], allowDownloads: 0,
-    settings: [{ key: 'quality', type: 'select', default: 'lossless', options: [
-      { label: 'Lossless', value: 'lossless' }, { label: 'High', value: 'high' }, { label: 'Low', value: 'low' },
-    ] }],
+    settings: [
+      { key: 'quality', type: 'select', default: 'lossless', options: [
+        { label: 'Lossless / Hi-Res', value: 'lossless' },
+        { label: 'Dolby Atmos', value: 'dolby_atmos' },
+        { label: 'High (320kbps)', value: 'high' },
+        { label: 'Low (96kbps)', value: 'low' },
+      ] },
+      { key: 'atmos', type: 'select', default: 'auto', options: [
+        { label: 'Auto (Stereo + Atmos Badge)', value: 'auto' },
+        { label: 'Prefer / Force Dolby Atmos', value: 'only' },
+        { label: 'Stereo Only (Disable Atmos)', value: 'off' },
+      ] },
+    ],
   }));
 
   app.get<{ Querystring: { q?: string; quality?: string; atmos?: string } }>(route('/search'), async (request, reply) => {
+    if (isGatewayFrozen()) {
+      return reply.code(503).send({ error: 'ReZenOnance gateway is currently frozen for maintenance.' });
+    }
     totalSearchesServed++;
     const query = request.query.q?.trim();
     if (!query) throw badRequest('q is required');
     const quality = parseQuality(request.query.quality);
     const atmos = request.query.atmos ?? 'auto';
-    const key = `${query}\u0000${quality}\u0000${atmos}`;
-    const cached = searchCache.get(key);
-    if (cached) return reply.header('Cache-Control', 'public, max-age=30, s-maxage=300, stale-while-revalidate=600').send({ tracks: cached });
+    const key = `${searchScope}\u0000${query.toLowerCase()}\u0000${quality}\u0000${atmos}`;
+
+    // Multi-tier Community Cache Hit (L1 RAM + L2 Persistent)
+    const cached = await communityCache.getSearchAsync(key);
+    if (cached && cached.length > 0) {
+      return reply.header('Cache-Control', 'public, max-age=60, s-maxage=3600, stale-while-revalidate=86400').send({ tracks: cached });
+    }
+
     try {
       const tracks = (await provider.search(query, quality, atmos)).flatMap(track => {
         try { return [normalizeTrack(track, config.idSecret)]; } catch { return []; }
       });
-      searchCache.set(key, tracks);
-      return reply.header('Cache-Control', 'public, max-age=30, s-maxage=300, stale-while-revalidate=600').send({ tracks });
+      await communityCache.setSearchAsync(key, tracks, (t) => {
+        const up = upstreamIdFromPublicId(t.id, config.idSecret);
+        return up ? bareCanonicalKey(up, prefix) : undefined;
+      });
+      return reply.header('Cache-Control', 'public, max-age=60, s-maxage=3600, stale-while-revalidate=86400').send({ tracks });
     } catch (error) {
-      const stale = searchCache.getStale(key);
-      if (stale) return reply.header('Cache-Control', 'public, max-age=10, s-maxage=30, stale-while-revalidate=120').send({ tracks: stale, stale: true });
       throw error;
     }
   });
 
-  app.get<{ Params: { id: string; userSlug?: string }; Querystring: { quality?: string; atmos?: string; audio?: string } }>(route('/stream/:id'), async (request, reply) => {
-    totalStreamsServed++;
-    if (request.params.userSlug) {
-      const clientIp = (request.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || request.ip;
-      const userAgent = request.headers['user-agent'] || 'unknown';
-      const access = await db.recordStreamAccess(request.params.userSlug, clientIp, userAgent);
-      if (!access.allowed) {
-        return reply.code(429).send({ error: access.reason || 'Playback quota exceeded' });
-      }
+  app.get<{
+    Params: { id: string; userSlug?: string };
+    Querystring: { quality?: string; atmos?: string; audio?: string; title?: string; artist?: string; album?: string; artwork?: string; duration?: string };
+  }>(route('/stream/:id'), async (request, reply) => {
+    if (isGatewayFrozen()) {
+      return reply.code(503).send({ error: 'ReZenOnance gateway is currently frozen for maintenance.' });
     }
+    totalStreamsServed++;
     const quality = parseQuality(request.query.quality);
     const atmos = request.query.atmos ?? 'auto';
     const id = request.params.id;
     if (!/^qobuz_[A-Za-z0-9_-]{10,512}$/.test(id)) throw notFound('track not found');
 
+    const upstreamId = upstreamIdFromPublicId(id, config.idSecret);
+    if (!upstreamId) throw notFound('track not available');
+
+    const canonicalKey = buildCanonicalKey(upstreamId, prefix, quality, atmos);
+    const bareKey = bareCanonicalKey(upstreamId, prefix);
+    const providerSlug = resolveProviderSlug(upstreamId, prefix);
+
+    const title = request.query.title?.trim();
+    const artist = request.query.artist?.trim();
+    const album = request.query.album?.trim();
+    const artworkURL = request.query.artwork?.trim();
+    const durationNum = request.query.duration ? Number(request.query.duration) : undefined;
+    const duration = Number.isFinite(durationNum) && (durationNum as number) > 0 ? durationNum : undefined;
+
+    if (title) {
+      communityCache.setMetadata(id, title, artist, { album, artworkURL, duration, provider: providerSlug, canonicalBareKey: bareKey });
+    }
+
     if (request.query.audio === '1' || request.query.audio === 'true') {
-      const targetAudio = route(`/stream/${encodeURIComponent(id)}/audio?quality=${encodeURIComponent(quality)}&atmos=${encodeURIComponent(atmos)}`);
+      const titleArg = title ? `&title=${encodeURIComponent(title)}` : '';
+      const artistArg = artist ? `&artist=${encodeURIComponent(artist)}` : '';
+      const albumArg = album ? `&album=${encodeURIComponent(album)}` : '';
+      const targetAudio = route(`/stream/${encodeURIComponent(id)}/audio?quality=${encodeURIComponent(quality)}&atmos=${encodeURIComponent(atmos)}${titleArg}${artistArg}${albumArg}`);
       return reply.code(302).redirect(targetAudio);
     }
 
-    const upstreamId = upstreamIdFromPublicId(id, config.idSecret);
-    if (!upstreamId) throw notFound('track not available');
+    // Community Cache Hit (L1 + L2 Persistent across master + split links)
+    const cachedEntry = await communityCache.getStreamAsync(id, canonicalKey);
+    if (cachedEntry && !isUpstreamUrlExpired(cachedEntry.stream.url)) {
+      communityCache.recordCachedPlay(cachedEntry, prefix || '/', 'json');
+      await communityCache.persistEntryAsync(cachedEntry, prefix || '/', 'json', true);
+      return reply.header('Cache-Control', 'public, max-age=120, s-maxage=3600').send(streamResponse(cachedEntry.stream, quality));
+    }
+
     const stream = await provider.getStream(upstreamId, quality, atmos);
     if (!stream) throw notFound('track not available');
-    try { return reply.send(streamResponse(stream, quality)); } catch { throw notFound('track has no playable rendition'); }
+
+    try {
+      const resp = streamResponse(stream, quality);
+      const saved = communityCache.setStream(id, stream, title, artist, {
+        canonicalKey,
+        provider: providerSlug,
+        quality,
+        album,
+        artworkURL,
+        duration,
+        routePrefix: prefix || '/',
+        deliveryMode: 'json',
+      });
+      await communityCache.persistEntryAsync(saved, prefix || '/', 'json', false);
+      return reply.header('Cache-Control', 'public, max-age=120, s-maxage=3600').send(resp);
+    } catch {
+      throw notFound('track has no playable rendition');
+    }
   });
 
-  app.get<{ Params: { id: string; userSlug?: string }; Querystring: { quality?: string; atmos?: string } }>(route('/stream/:id/audio'), async (request, reply) => {
-    totalStreamsServed++;
-    if (request.params.userSlug) {
-      const clientIp = (request.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || request.ip;
-      const userAgent = request.headers['user-agent'] || 'unknown';
-      const access = await db.recordStreamAccess(request.params.userSlug, clientIp, userAgent);
-      if (!access.allowed) {
-        return reply.code(429).send({ error: access.reason || 'Playback quota exceeded' });
-      }
+  app.get<{
+    Params: { id: string; userSlug?: string };
+    Querystring: { quality?: string; atmos?: string; title?: string; artist?: string; album?: string; artwork?: string; duration?: string };
+  }>(route('/stream/:id/audio'), async (request, reply) => {
+    if (isGatewayFrozen()) {
+      return reply.code(503).send({ error: 'ReZenOnance gateway is currently frozen for maintenance.' });
     }
+    totalStreamsServed++;
     const quality = parseQuality(request.query.quality);
     const atmos = request.query.atmos ?? 'auto';
     const id = request.params.id;
     if (!/^qobuz_[A-Za-z0-9_-]{10,512}$/.test(id)) throw notFound('track not found');
+
     const upstreamId = upstreamIdFromPublicId(id, config.idSecret);
     if (!upstreamId) throw notFound('track not available');
-    const stream = await provider.getStream(upstreamId, quality, atmos);
-    if (!stream || !stream.url) throw notFound('track has no playable rendition');
 
-    const upstreamHeaders: Record<string, string> = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
-      'Accept': '*/*',
-    };
-    if (stream.url.includes('monochrome.st')) {
-      upstreamHeaders['Referer'] = 'https://monochrome.st/';
-      upstreamHeaders['Origin'] = 'https://monochrome.st';
-    }
-    if (request.headers.range) {
-      upstreamHeaders['Range'] = request.headers.range;
+    const canonicalKey = buildCanonicalKey(upstreamId, prefix, quality, atmos);
+    const bareKey = bareCanonicalKey(upstreamId, prefix);
+    const providerSlug = resolveProviderSlug(upstreamId, prefix);
+
+    const title = request.query.title?.trim();
+    const artist = request.query.artist?.trim();
+    const album = request.query.album?.trim();
+    const artworkURL = request.query.artwork?.trim();
+    const durationNum = request.query.duration ? Number(request.query.duration) : undefined;
+    const duration = Number.isFinite(durationNum) && (durationNum as number) > 0 ? durationNum : undefined;
+
+    if (title) {
+      communityCache.setMetadata(id, title, artist, { album, artworkURL, duration, provider: providerSlug, canonicalBareKey: bareKey });
     }
 
-    try {
+    let usedCache = false;
+    let cachedEntry = await communityCache.getStreamAsync(id, canonicalKey);
+    let stream = cachedEntry?.stream ?? null;
+
+    if (cachedEntry && stream && !isUpstreamUrlExpired(stream.url)) {
+      usedCache = true;
+      communityCache.recordCachedPlay(cachedEntry, prefix || '/', 'audio-proxy');
+      await communityCache.persistEntryAsync(cachedEntry, prefix || '/', 'audio-proxy', true);
+    } else {
+      stream = await provider.getStream(upstreamId, quality, atmos);
+      if (!stream || !stream.url) throw notFound('track has no playable rendition');
+      const saved = communityCache.setStream(id, stream, title, artist, {
+        canonicalKey,
+        provider: providerSlug,
+        quality,
+        album,
+        artworkURL,
+        duration,
+        routePrefix: prefix || '/',
+        deliveryMode: 'audio-proxy',
+      });
+      await communityCache.persistEntryAsync(saved, prefix || '/', 'audio-proxy', false);
+    }
+
+    const fetchAudioUpstream = async (targetUrl: string) => {
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+        'Accept': '*/*',
+      };
+      if (targetUrl.includes('monochrome.st')) {
+        upstreamHeaders['Referer'] = 'https://monochrome.st/';
+        upstreamHeaders['Origin'] = 'https://monochrome.st';
+      } else if (targetUrl.includes('arcod.xyz')) {
+        upstreamHeaders['Referer'] = 'https://arcod.xyz/';
+        upstreamHeaders['Origin'] = 'https://arcod.xyz';
+      } else if (targetUrl.includes('googlevideo.com')) {
+        upstreamHeaders['Referer'] = 'https://www.youtube.com/';
+        upstreamHeaders['Origin'] = 'https://www.youtube.com';
+      }
+      if (targetUrl.includes('googlevideo.com')) {
+        // googlevideo rejects open-ended ranges (bytes=0- → HTTP 403) and only
+        // serves bounded chunks, so cap every request at 2 MiB. The media
+        // element simply asks for the next chunk when it needs one.
+        const CHUNK = 1024 * 1024;
+        const requested = request.headers.range;
+        const match = requested ? /^bytes=(\d+)-(\d*)$/.exec(requested) : null;
+        if (match) {
+          const start = Number(match[1]);
+          const end = match[2] ? Number(match[2]) : start + CHUNK - 1;
+          upstreamHeaders['Range'] = `bytes=${start}-${Math.max(start, Math.min(end, start + CHUNK - 1))}`;
+        } else {
+          upstreamHeaders['Range'] = `bytes=0-${CHUNK - 1}`;
+        }
+      } else if (request.headers.range) {
+        upstreamHeaders['Range'] = request.headers.range;
+      }
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 20000);
-      const upstreamRes = await fetch(stream.url, {
+      return fetch(targetUrl, {
         headers: upstreamHeaders,
         signal: controller.signal,
       }).finally(() => clearTimeout(timeout));
+    };
+
+    try {
+      let upstreamRes = await fetchAudioUpstream(stream.url);
+
+      // If cached URL expired upstream (e.g., 401/403/410/502), auto-refresh once seamlessly
+      if (!upstreamRes.ok && upstreamRes.status !== 206 && usedCache) {
+        communityCache.invalidateStream(id, canonicalKey);
+        const refreshed = await provider.getStream(upstreamId, quality, atmos);
+        if (refreshed && refreshed.url) {
+          stream = refreshed;
+          const saved = communityCache.setStream(id, stream, title, artist, {
+            canonicalKey,
+            provider: providerSlug,
+            quality,
+            album,
+            artworkURL,
+            duration,
+            routePrefix: prefix || '/',
+            deliveryMode: 'audio-proxy',
+          });
+          await communityCache.persistEntryAsync(saved, prefix || '/', 'audio-proxy', false);
+          upstreamRes = await fetchAudioUpstream(stream.url);
+        }
+      }
 
       if (!upstreamRes.ok && upstreamRes.status !== 206) {
         throw notFound(`upstream audio returned HTTP ${upstreamRes.status}`);
       }
 
       reply.code(upstreamRes.status);
-      const contentType = stream.format === 'flac' ? 'audio/flac' : (upstreamRes.headers.get('content-type') || 'audio/flac');
+      const contentType =
+        stream.format === 'flac'
+          ? 'audio/flac'
+          : stream.format === 'eac3' || stream.format === 'ac4' || stream.format === 'aac'
+            ? 'audio/mp4'
+            : (upstreamRes.headers.get('content-type') || 'audio/flac');
       reply.header('Content-Type', contentType);
       reply.header('Accept-Ranges', 'bytes');
       reply.header('Access-Control-Allow-Origin', '*');
@@ -772,8 +1515,9 @@ app.setErrorHandler((error, _request, reply) => {
 
 function parseQuality(value?: string): Quality {
   const normalized = (value ?? 'LOSSLESS').toUpperCase();
-  if (normalized === 'LOSSLESS' || normalized === 'HIGH' || normalized === 'LOW') return normalized;
-  throw badRequest('quality must be LOSSLESS, HIGH, or LOW');
+  if (normalized === 'ATMOS' || normalized === 'DOLBY_ATMOS' || normalized === 'DOLBY') return 'DOLBY_ATMOS';
+  if (normalized === 'LOSSLESS' || normalized === 'DOLBY_ATMOS' || normalized === 'HIGH' || normalized === 'LOW') return normalized;
+  throw badRequest('quality must be LOSSLESS, DOLBY_ATMOS, HIGH, or LOW');
 }
 
 const isDirectRun = process.argv[1] ? path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) : false;

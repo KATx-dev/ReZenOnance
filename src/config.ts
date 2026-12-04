@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+
 export interface Config {
   host: string;
   port: number;
@@ -18,6 +20,27 @@ export interface Config {
   adminPassword: string;
   supabaseUrl: string;
   supabaseKey: string;
+  supabaseServiceKey?: string;
+  redisRestUrl?: string;
+  redisRestToken?: string;
+  cacheFilePath?: string;
+  qobuzAccountsFilePath?: string;
+  qobuzAccountsJson?: string;
+  qobuzAppId?: string;
+  qobuzAppSecret?: string;
+  qobuzUserAuthToken?: string;
+  qobuzCountryCode?: string;
+  qobuzUserId?: string;
+  tidalAccountsFilePath?: string;
+  tidalAccountsJson?: string;
+  tidalRefreshToken?: string;
+  tidalAccessToken?: string;
+  tidalClientId?: string;
+  tidalClientSecret?: string;
+  tidalCountryCode?: string;
+  tidalUserId?: string;
+  tidalProxyUrl?: string;
+  tidalProxySecret?: string;
   googleClientId?: string;
   googleClientSecret?: string;
   discordClientId?: string;
@@ -55,9 +78,30 @@ export function loadConfig(): Config {
     deezerBaseUrl: process.env.DEEZER_BASE_URL ?? 'https://dzr.tabs-vs-spaces.wtf',
     eljohnzcBaseUrl: process.env.ELJOHNZC_BASE_URL ?? 'https://eljohnzc-addon.de.deplexo.com/59efe06a96',
     instableBaseUrl: process.env.INSTABLE_BASE_URL ?? 'https://arcod.xyz',
-    adminPassword: process.env.ADMIN_PASSWORD ?? 'ReZen#QuantumFLAC-2026!Vault',
-    supabaseUrl: process.env.SUPABASE_URL ?? 'https://dtqqvjcpsyolfvudtonv.supabase.co',
-    supabaseKey: process.env.SUPABASE_KEY ?? 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImR0cXF2amNwc3lvbGZ2dWR0b252Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzI5NjE1MjMsImV4cCI6MjA4ODUzNzUyM30.MHb8G9ESsEyifBGbQv4jH5mpOS5bkm3c6nkzvmXvk9s',
+    adminPassword: process.env.ADMIN_PASSWORD || (process.env.NODE_ENV === 'test' ? 'test-admin-secret-vault-123' : (process.env._RANDOM_ADMIN_PW ??= randomBytes(24).toString('hex'))),
+    supabaseUrl: process.env.SUPABASE_URL || (process.env.NODE_ENV === 'test' ? 'https://test-project.supabase.co' : ''),
+    supabaseKey: process.env.SUPABASE_KEY || (process.env.NODE_ENV === 'test' ? 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.test' : ''),
+    supabaseServiceKey: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || undefined,
+    redisRestUrl: process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || undefined,
+    redisRestToken: process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || undefined,
+    cacheFilePath: process.env.REZEN_CACHE_FILE || undefined,
+    qobuzAccountsFilePath: process.env.QOBUZ_ACCOUNTS_FILE || undefined,
+    qobuzAccountsJson: process.env.QOBUZ_ACCOUNTS_JSON || undefined,
+    qobuzAppId: process.env.QOBUZ_APP_ID || undefined,
+    qobuzAppSecret: process.env.QOBUZ_APP_SECRET || undefined,
+    qobuzUserAuthToken: process.env.QOBUZ_USER_AUTH_TOKEN || undefined,
+    qobuzCountryCode: process.env.QOBUZ_COUNTRY_CODE || undefined,
+    qobuzUserId: process.env.QOBUZ_USER_ID || undefined,
+    tidalAccountsFilePath: process.env.TIDAL_ACCOUNTS_FILE || undefined,
+    tidalAccountsJson: process.env.TIDAL_ACCOUNTS_JSON || undefined,
+    tidalRefreshToken: process.env.TIDAL_REFRESH_TOKEN || undefined,
+    tidalAccessToken: process.env.TIDAL_ACCESS_TOKEN || undefined,
+    tidalClientId: process.env.TIDAL_CLIENT_ID || undefined,
+    tidalClientSecret: process.env.TIDAL_CLIENT_SECRET || undefined,
+    tidalCountryCode: process.env.TIDAL_COUNTRY_CODE || undefined,
+    tidalUserId: process.env.TIDAL_USER_ID || undefined,
+    tidalProxyUrl: process.env.TIDAL_PROXY_URL || undefined,
+    tidalProxySecret: process.env.TIDAL_PROXY_SECRET || undefined,
     googleClientId: process.env.GOOGLE_CLIENT_ID,
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
     discordClientId: process.env.DISCORD_CLIENT_ID,
