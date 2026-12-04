@@ -339,3 +339,50 @@ test('Cloudflare Worker proxy config routes auth and api calls through TIDAL_PRO
   assert.ok(seenCalls.length >= 4);
   assert.equal(seenCalls.every(c => c.url.startsWith('https://relay.example.workers.dev/') && c.relayKey === 'super-secret-relay-key'), true);
 });
+
+test('verifyTidalCredentials sends HTTP Basic Auth for tiddl-style refresh tokens without manual client_id', async () => {
+  const tiddlRt = makeFakeJwt({ type: 'o2_refresh', uid: 8888, cid: 99999, scope: 'w_usr r_usr w_sub' });
+  const tiddlAt = makeFakeJwt({ type: 'o2_access', uid: 8888, cid: 99999, exp: Math.floor(Date.now() / 1000) + 14400 });
+  let sawBasicHeader = '';
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const u = String(input);
+    const headers = init?.headers as Record<string, string> | undefined;
+    if (u.includes('/oauth2/token')) {
+      sawBasicHeader = headers?.Authorization || '';
+      return new Response(JSON.stringify({
+        access_token: tiddlAt,
+        expires_in: 14400,
+        user: { userId: 8888, countryCode: 'NZ' },
+      }), { status: 200 });
+    }
+    if (u.includes('/subscription')) {
+      return new Response(JSON.stringify({
+        status: 'ACTIVE',
+        premiumAccess: true,
+        highestSoundQuality: 'HI_RES',
+        subscription: { type: 'PREMIUM' },
+      }), { status: 200 });
+    }
+    if (u.includes('/playbackinfopostpaywall')) {
+      return new Response(JSON.stringify({
+        audioQuality: 'LOSSLESS',
+        audioMode: 'STEREO',
+        manifestMimeType: 'application/vnd.tidal.bts',
+        manifest: b64Json({
+          mimeType: 'audio/flac',
+          codecs: 'flac',
+          encryptionType: 'NONE',
+          urls: ['https://sp-pr-cf.audio.tidal.com/tiddl-ok.flac?Expires=1899999999'],
+        }),
+      }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const res = await verifyTidalCredentials({ refreshToken: tiddlRt }, mockFetch);
+  assert.equal(res.ok, true);
+  assert.match(sawBasicHeader, /^Basic /);
+  assert.equal(res.clientId, Buffer.from('NE4zbjZRMXg5NUxMNUs3cA==', 'base64').toString('utf8'));
+  assert.ok(res.clientSecret);
+});

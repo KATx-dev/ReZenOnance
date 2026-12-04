@@ -89,6 +89,10 @@ const TIDAL_CLIENT_ID_BY_CID: Record<string, string> = {
   '13319': 'zU4XHVVkc2tDPo4t',
 };
 
+// Public device-flow client credentials used by open-source `tiddl` CLI (`r_usr w_usr w_sub`).
+const TIDDL_PUBLIC_CLIENT_ID = Buffer.from('NE4zbjZRMXg5NUxMNUs3cA==', 'base64').toString('utf8');
+const TIDDL_PUBLIC_CLIENT_SECRET = Buffer.from('b0tPWGZKVzM3MWNYNnhhWjBQeWhnR05CZE5MbEJaZDRBS0tZb3VnTWppaz0=', 'base64').toString('utf8');
+
 export type TidalAccountStatus = 'alive' | 'rate_limited' | 'dead';
 
 export interface TidalAccountInput {
@@ -173,6 +177,7 @@ export interface VerifyTidalResult {
   userId?: string;
   countryCode?: string;
   clientId?: string;
+  clientSecret?: string;
   refreshToken?: string;
   accessToken?: string;
   accessTokenExpiresAt?: number;
@@ -214,6 +219,25 @@ export function resolveTidalClientId(jwtPayload: ParsedTidalJwt | null, supplied
     if (TIDAL_CLIENT_ID_BY_CID[cidKey]) return TIDAL_CLIENT_ID_BY_CID[cidKey];
   }
   return 'zU4XHVVkc2tDPo4t';
+}
+
+export function resolveTidalClientCandidates(
+  jwtPayload: ParsedTidalJwt | null,
+  suppliedClientId?: string,
+  suppliedClientSecret?: string,
+): Array<{ clientId: string; clientSecret: string }> {
+  const explicitId = (suppliedClientId ?? '').trim();
+  const explicitSecret = (suppliedClientSecret ?? '').trim();
+  if (explicitId) {
+    return [{ clientId: explicitId, clientSecret: explicitSecret }];
+  }
+  if (jwtPayload?.cid !== undefined && TIDAL_CLIENT_ID_BY_CID[String(jwtPayload.cid)]) {
+    return [{ clientId: TIDAL_CLIENT_ID_BY_CID[String(jwtPayload.cid)], clientSecret: '' }];
+  }
+  return [
+    { clientId: TIDDL_PUBLIC_CLIENT_ID, clientSecret: TIDDL_PUBLIC_CLIENT_SECRET },
+    { clientId: 'zU4XHVVkc2tDPo4t', clientSecret: '' },
+  ];
 }
 
 function buildTidalAccountId(userId: string, refreshToken: string, accessToken: string): string {
@@ -320,17 +344,23 @@ export async function refreshTidalAccessToken(
     refresh_token: refreshToken.trim(),
     client_id: clientId.trim(),
   });
-  if (clientSecret.trim()) {
-    params.set('client_secret', clientSecret.trim());
+  const secretTrimmed = clientSecret.trim();
+  if (secretTrimmed) {
+    params.set('client_secret', secretTrimmed);
+  }
+
+  const reqHeaders: Record<string, string> = {
+    'Content-Type': 'application/x-www-form-urlencoded',
+    Accept: 'application/json',
+  };
+  if (secretTrimmed) {
+    reqHeaders.Authorization = `Basic ${Buffer.from(`${clientId.trim()}:${secretTrimmed}`).toString('base64')}`;
   }
 
   try {
     const res = await fetchFn(resolveTidalEndpoint('auth', '/v1/oauth2/token', proxy?.proxyUrl), {
       method: 'POST',
-      headers: buildTidalHeaders({
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
-      }, proxy),
+      headers: buildTidalHeaders(reqHeaders, proxy),
       body: params.toString(),
       signal: AbortSignal.timeout(10_000),
     });
@@ -388,8 +418,9 @@ export async function verifyTidalCredentials(
     refreshToken = '';
   }
 
-  const clientId = resolveTidalClientId(refreshJwt ?? accessJwt, input.clientId);
-  const clientSecret = (input.clientSecret ?? '').trim();
+  const candidates = resolveTidalClientCandidates(refreshJwt ?? accessJwt, input.clientId, input.clientSecret);
+  let clientId = candidates[0].clientId;
+  let clientSecret = candidates[0].clientSecret;
   let accessTokenExpiresAt = accessJwt?.exp ? accessJwt.exp * 1000 : Date.now() + 3600_000;
   let detectedUid = (input.userId ?? '').trim() || (refreshJwt?.uid !== undefined ? String(refreshJwt.uid) : '') || (accessJwt?.uid !== undefined ? String(accessJwt.uid) : '');
   let detectedCountry = (input.countryCode ?? '').trim().toUpperCase();
@@ -397,18 +428,29 @@ export async function verifyTidalCredentials(
   const startedAt = Date.now();
 
   if (refreshToken) {
-    const refreshed = await refreshTidalAccessToken(refreshToken, clientId, clientSecret, fetchFn, proxy);
-    if (!refreshed.ok || !refreshed.accessToken) {
+    let lastRefresh: Awaited<ReturnType<typeof refreshTidalAccessToken>> = { ok: false, error: 'Failed to exchange Tidal refresh_token.' };
+    for (const cand of candidates) {
+      const attempt = await refreshTidalAccessToken(refreshToken, cand.clientId, cand.clientSecret, fetchFn, proxy);
+      lastRefresh = attempt;
+      if (attempt.ok && attempt.accessToken) {
+        clientId = cand.clientId;
+        clientSecret = cand.clientSecret;
+        break;
+      }
+      // Retry alternate client preset only on client-mismatch auth failure
+      if (!attempt.isAuthDead) break;
+    }
+    if (!lastRefresh.ok || !lastRefresh.accessToken) {
       return {
         ok: false,
-        status: refreshed.isAuthDead ? 'dead' : 'rate_limited',
-        error: refreshed.error || 'Failed to exchange Tidal refresh_token.',
+        status: lastRefresh.isAuthDead ? 'dead' : 'rate_limited',
+        error: lastRefresh.error || 'Failed to exchange Tidal refresh_token.',
       };
     }
-    accessToken = refreshed.accessToken;
-    accessTokenExpiresAt = refreshed.expiresAt ?? Date.now() + 3600_000;
-    if (refreshed.userId) detectedUid = refreshed.userId;
-    if (refreshed.countryCode && !detectedCountry) detectedCountry = refreshed.countryCode;
+    accessToken = lastRefresh.accessToken;
+    accessTokenExpiresAt = lastRefresh.expiresAt ?? Date.now() + 3600_000;
+    if (lastRefresh.userId) detectedUid = lastRefresh.userId;
+    if (lastRefresh.countryCode && !detectedCountry) detectedCountry = lastRefresh.countryCode;
   }
 
   const headers = buildTidalHeaders({
@@ -580,6 +622,7 @@ export async function verifyTidalCredentials(
     userId: detectedUid,
     countryCode: detectedCountry,
     clientId,
+    clientSecret,
     refreshToken,
     accessToken,
     accessTokenExpiresAt,
@@ -981,7 +1024,7 @@ export class TidalAccountPool {
       refreshToken: rt,
       accessToken: at,
       clientId: verification.clientId || (input.clientId ?? '').trim(),
-      clientSecret: (input.clientSecret ?? '').trim(),
+      clientSecret: verification.clientSecret ?? (input.clientSecret ?? '').trim(),
       accessTokenExpiresAt: verification.accessTokenExpiresAt ?? now + 3600_000,
       subscriptionLabel: verification.subscriptionLabel || 'PREMIUM',
       validUntil: verification.validUntil,
