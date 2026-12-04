@@ -1061,19 +1061,50 @@ export class TidalAccountPool {
     if (!account.refreshToken) {
       return account.accessToken || null;
     }
-    const refreshed = await refreshTidalAccessToken(
-      account.refreshToken,
-      account.clientId || resolveTidalClientId(parseTidalJwt(account.refreshToken)),
-      account.clientSecret || '',
-      this.fetchImpl,
-      this.proxyConfig,
+    const refreshJwt = parseTidalJwt(account.refreshToken);
+    const candidates = resolveTidalClientCandidates(
+      refreshJwt,
+      account.clientId || undefined,
+      account.clientSecret || undefined,
     );
+    // Also allow fallback presets when an older record saved a clientId without clientSecret
+    if (!account.clientSecret && account.clientId) {
+      for (const fallback of resolveTidalClientCandidates(refreshJwt)) {
+        if (fallback.clientId !== account.clientId || fallback.clientSecret) {
+          candidates.push(fallback);
+        }
+      }
+    }
+
+    let refreshed: Awaited<ReturnType<typeof refreshTidalAccessToken>> = {
+      ok: false,
+      error: 'Failed to refresh Tidal access token.',
+    };
+    let matchedCandidate = candidates[0];
+    for (const cand of candidates) {
+      const attempt = await refreshTidalAccessToken(
+        account.refreshToken,
+        cand.clientId,
+        cand.clientSecret,
+        this.fetchImpl,
+        this.proxyConfig,
+      );
+      refreshed = attempt;
+      if (attempt.ok && attempt.accessToken) {
+        matchedCandidate = cand;
+        break;
+      }
+      if (!attempt.isAuthDead) break;
+    }
+
     if (!refreshed.ok || !refreshed.accessToken) {
       if (refreshed.isAuthDead) {
         await this.recordFailure(account.id, 'dead', refreshed.error || 'Refresh token revoked');
       }
       return null;
     }
+    account.clientId = matchedCandidate.clientId;
+    account.clientSecret = matchedCandidate.clientSecret;
     account.accessToken = refreshed.accessToken;
     account.accessTokenExpiresAt = refreshed.expiresAt ?? now + 3600_000;
     if (refreshed.countryCode) account.countryCode = refreshed.countryCode;

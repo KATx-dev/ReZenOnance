@@ -386,3 +386,53 @@ test('verifyTidalCredentials sends HTTP Basic Auth for tiddl-style refresh token
   assert.equal(res.clientId, Buffer.from('NE4zbjZRMXg5NUxMNUs3cA==', 'base64').toString('utf8'));
   assert.ok(res.clientSecret);
 });
+
+test('TidalAccountPool.ensureValidAccessToken falls back to tiddl Basic Auth preset when clientSecret is missing', async () => {
+  const tiddlRt = makeFakeJwt({ type: 'o2_refresh', uid: 9911, cid: 6432, scope: 'w_usr r_usr w_sub' });
+  const freshAt = makeFakeJwt({ type: 'o2_access', uid: 9911, cid: 6432, exp: Math.floor(Date.now() / 1000) + 14400 });
+  const cfg: Config = {
+    host: '127.0.0.1',
+    port: 0,
+    requestTimeoutMs: 2000,
+    upstreamRetries: 0,
+    cacheTtlMs: 60_000,
+    idSecret: 'test-secret',
+    provider: 'stub',
+    adminPassword: 'pw',
+    supabaseUrl: '',
+    supabaseKey: '',
+    tidalRefreshToken: tiddlRt,
+    tidalCountryCode: 'US',
+  };
+
+  let authHeaders: string[] = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const u = String(input);
+    const headers = init?.headers as Record<string, string> | undefined;
+    if (u.includes('/oauth2/token')) {
+      const auth = headers?.Authorization || '';
+      authHeaders.push(auth);
+      if (!auth.startsWith('Basic ')) {
+        return new Response(JSON.stringify({ error: 'invalid_client', error_description: 'Missing basic auth' }), { status: 401 });
+      }
+      return new Response(JSON.stringify({
+        access_token: freshAt,
+        expires_in: 14400,
+        user: { userId: 9911, countryCode: 'US' },
+      }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const pool = new TidalAccountPool();
+  pool.configure(cfg, mockFetch);
+  const accounts = await pool.getSelectableAccounts();
+  assert.equal(accounts.length, 1);
+  assert.equal(accounts[0].clientSecret, '');
+
+  const token = await pool.ensureValidAccessToken(accounts[0], false);
+  assert.equal(token, freshAt);
+  assert.ok(authHeaders.some(h => h.startsWith('Basic ')));
+  assert.equal(accounts[0].clientId, Buffer.from('NE4zbjZRMXg5NUxMNUs3cA==', 'base64').toString('utf8'));
+  assert.ok(accounts[0].clientSecret.length > 0);
+});

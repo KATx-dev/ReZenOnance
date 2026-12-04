@@ -951,12 +951,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const directEndpoint = `${prefix}/stream/${encodeURIComponent(currentTrack.id)}?${qs.toString()}`;
     const proxyEndpoint = `${prefix}/stream/${encodeURIComponent(currentTrack.id)}/audio?${qs.toString()}`;
 
+    let activeCleanup: (() => void) | null = null;
     const tryPlayUrl = (url: string, fallbackUrl: string | null) => {
       if (cancelled) return;
-      el.src = url;
-      el.load();
-      el.play().catch(() => {
-        if (cancelled) return;
+      activeCleanup?.();
+      let settled = false;
+      const failOnce = () => {
+        if (settled || cancelled) return;
+        settled = true;
+        cleanup();
         if (fallbackUrl) {
           tryPlayUrl(fallbackUrl, null);
         } else {
@@ -964,7 +967,27 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           dispatch({ type: 'SET_PLAYING', value: false });
           dispatch({ type: 'TOAST', text: `Stream unavailable for “${currentTrack.title}”. Switching next or try another provider.` });
         }
-      });
+      };
+      const onMediaError = () => {
+        // Ignore stale errors from previous src transitions
+        if (el.currentSrc === url || el.src === url) failOnce();
+      };
+      const onCanPlay = () => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+        }
+      };
+      const cleanup = () => {
+        el.removeEventListener('error', onMediaError);
+        el.removeEventListener('playing', onCanPlay);
+      };
+      activeCleanup = cleanup;
+      el.addEventListener('error', onMediaError);
+      el.addEventListener('playing', onCanPlay);
+      el.src = url;
+      el.load();
+      el.play().catch(failOnce);
     };
 
     // googlevideo blocks cross-origin media, so YouTube tracks always use the
@@ -973,6 +996,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       tryPlayUrl(proxyEndpoint, null);
       return () => {
         cancelled = true;
+        activeCleanup?.();
       };
     }
 
@@ -991,6 +1015,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      activeCleanup?.();
     };
   }, [currentTrack?.id, state.isPlaying, state.providerRoute, state.quality, ensureAudioEngine, initWebAudioEq]);
 

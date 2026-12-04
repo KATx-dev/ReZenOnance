@@ -1430,22 +1430,9 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
         upstreamHeaders['Referer'] = 'https://www.youtube.com/';
         upstreamHeaders['Origin'] = 'https://www.youtube.com';
       }
-      if (targetUrl.includes('googlevideo.com')) {
-        // googlevideo rejects open-ended ranges (bytes=0- → HTTP 403) and only
-        // serves bounded chunks, so cap every request at 2 MiB. The media
-        // element simply asks for the next chunk when it needs one.
-        const CHUNK = 1024 * 1024;
-        const requested = request.headers.range;
-        const match = requested ? /^bytes=(\d+)-(\d*)$/.exec(requested) : null;
-        if (match) {
-          const start = Number(match[1]);
-          const end = match[2] ? Number(match[2]) : start + CHUNK - 1;
-          upstreamHeaders['Range'] = `bytes=${start}-${Math.max(start, Math.min(end, start + CHUNK - 1))}`;
-        } else {
-          upstreamHeaders['Range'] = `bytes=0-${CHUNK - 1}`;
-        }
-      } else if (request.headers.range) {
-        upstreamHeaders['Range'] = request.headers.range;
+      const rangeHeader = resolveBoundedAudioRange(targetUrl, request.headers.range);
+      if (rangeHeader) {
+        upstreamHeaders['Range'] = rangeHeader;
       }
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 20000);
@@ -1493,6 +1480,7 @@ function registerAddon(prefix: string, provider: QobuzProvider, manifest: { id: 
       reply.header('Content-Type', contentType);
       reply.header('Accept-Ranges', 'bytes');
       reply.header('Access-Control-Allow-Origin', '*');
+      reply.header('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
       const contentRange = upstreamRes.headers.get('content-range');
       if (contentRange) reply.header('Content-Range', contentRange);
       const contentLength = upstreamRes.headers.get('content-length');
@@ -1513,6 +1501,26 @@ app.setErrorHandler((error, _request, reply) => {
   return reply.code(status).send({ error: status >= 500 ? 'upstream service unavailable' : 'request failed' });
 });
 
+function resolveBoundedAudioRange(targetUrl: string, requestedRange?: string): string {
+  // Vercel Serverless Functions enforce a ~4.5 MB response payload cap, and googlevideo
+  // rejects open-ended ranges (bytes=0- -> 403), so bound every proxy chunk safely.
+  const maxChunkBytes = targetUrl.includes('googlevideo.com') ? 1024 * 1024 : 2 * 1024 * 1024;
+  const trimmed = requestedRange?.trim();
+  if (trimmed) {
+    const match = /^bytes=(\d+)-(\d*)$/i.exec(trimmed);
+    if (match) {
+      const start = Number(match[1]);
+      const requestedEnd = match[2] ? Number(match[2]) : start + maxChunkBytes - 1;
+      const boundedEnd = Math.max(start, Math.min(requestedEnd, start + maxChunkBytes - 1));
+      return `bytes=${start}-${boundedEnd}`;
+    }
+    if (/^bytes=-\d+$/i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return `bytes=0-${maxChunkBytes - 1}`;
+}
+
 function parseQuality(value?: string): Quality {
   const normalized = (value ?? 'LOSSLESS').toUpperCase();
   if (normalized === 'ATMOS' || normalized === 'DOLBY_ATMOS' || normalized === 'DOLBY') return 'DOLBY_ATMOS';
@@ -1527,4 +1535,4 @@ if (process.env.VERCEL !== '1' && process.env.NODE_ENV !== 'test' && isDirectRun
   }).catch(error => { app.log.error(error); process.exit(1); });
 }
 
-export { app, parseQuality };
+export { app, parseQuality, resolveBoundedAudioRange };

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { app } from '../src/server.js';
+import { app, resolveBoundedAudioRange } from '../src/server.js';
 import { publicId } from '../src/normalize.js';
 import { loadConfig } from '../src/config.js';
 
@@ -655,6 +655,15 @@ test('Direct Tidal Split manifest, Pool & Donate APIs support Dolby Atmos, maski
   } finally {
     tidalPool.setFetchImpl(fetch);
   }
+});
+
+test('resolveBoundedAudioRange caps open-ended and oversized proxy ranges to fit serverless payload limits', () => {
+  assert.equal(resolveBoundedAudioRange('https://sp-pr-cf.audio.tidal.com/track.flac'), 'bytes=0-2097151');
+  assert.equal(resolveBoundedAudioRange('https://api.arcod.xyz/v2/stream/play?t=1', 'bytes=0-'), 'bytes=0-2097151');
+  assert.equal(resolveBoundedAudioRange('https://tracks.monochrome.st/track/1', 'bytes=1024-99999999'), 'bytes=1024-2098175');
+  assert.equal(resolveBoundedAudioRange('https://tracks.monochrome.st/track/1', 'bytes=1024-4095'), 'bytes=1024-4095');
+  assert.equal(resolveBoundedAudioRange('https://tracks.monochrome.st/track/1', 'bytes=-4096'), 'bytes=-4096');
+  assert.equal(resolveBoundedAudioRange('https://rr1.googlevideo.com/videoplayback', 'bytes=0-'), 'bytes=0-1048575');
 });
 
 test.after(async () => {
